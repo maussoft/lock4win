@@ -50,6 +50,7 @@ type App struct {
 	version string
 
 	wnd        *ui.Main
+	menu       win.HMENU
 	title      *ui.Static
 	subtitle   *ui.Static
 	dropHint   *ui.Static
@@ -85,9 +86,12 @@ type App struct {
 func Run(version string, paths []string) int {
 	initTheme()
 	a := &App{version: version}
+	a.menu = buildMenu()
 	o := ui.OptsMain().
 		Title(appName).
 		ClassName(appName).
+		Menu(a.menu).
+		AccelTable(accelerators()).
 		Size(ui.Dpi(520, 330)).
 		Style(co.WS_CAPTION | co.WS_SYSMENU | co.WS_CLIPCHILDREN | co.WS_BORDER | co.WS_MINIMIZEBOX).
 		ClassBrush(win.HBRUSH(solidBrush(colors.dialog)))
@@ -110,7 +114,7 @@ func (a *App) build() {
 	a.subtitle = static(24, 52, 472, 44, 0)
 
 	a.dropHint = static(24, 104, 472, 110, co.SS_CENTER|co.SS_CENTERIMAGE|co.SS_SUNKEN)
-	a.openFile = ui.NewButton(w, ui.OptsButton().Text("Open &file...").Position(ui.Dpi(24, 226)).Width(ui.DpiX(110)))
+	a.openFile = ui.NewButton(w, ui.OptsButton().Text("Open f&ile...").Position(ui.Dpi(24, 226)).Width(ui.DpiX(110)))
 	a.openFolder = ui.NewButton(w, ui.OptsButton().Text("Open f&older...").Position(ui.Dpi(142, 226)).Width(ui.DpiX(110)))
 
 	// The order of creation is the order of Tab, and a label comes right
@@ -192,6 +196,7 @@ func (a *App) events(paths []string) {
 		a.pw2Label.Hwnd().SetWindowText("&Repeat:")
 		winsh.DragAcceptFiles(a.wnd.Hwnd(), true)
 		themeWindow(a.wnd.Hwnd())
+		a.themeMenu()
 		if len(paths) > 0 {
 			a.drop(paths)
 		} else {
@@ -236,6 +241,7 @@ func (a *App) events(paths []string) {
 		if p.LParam != 0 && windows.UTF16PtrToString(*(**uint16)(unsafe.Pointer(&p.LParam))) == "ImmersiveColorSet" && loadTheme() {
 			procSetClassLongPtrW.Call(uintptr(a.wnd.Hwnd()), ^uintptr(9), solidBrush(colors.dialog)) // GCLP_HBRBACKGROUND (-10)
 			themeWindow(a.wnd.Hwnd())
+			a.themeMenu()
 		}
 		return 0
 	})
@@ -248,22 +254,22 @@ func (a *App) events(paths []string) {
 		a.wnd.Hwnd().DestroyWindow()
 	})
 
-	a.openFile.On().BnClicked(func() {
-		if paths := openDialog(a.wnd.Hwnd(), false); len(paths) > 0 {
-			a.drop(paths)
-		}
-	})
-	a.openFolder.On().BnClicked(func() {
-		if paths := openDialog(a.wnd.Hwnd(), true); len(paths) > 0 {
-			a.drop(paths)
-		}
-	})
+	a.openFile.On().BnClicked(func() { a.open(false) })
+	a.openFolder.On().BnClicked(func() { a.open(true) })
+	a.menuEvents()
 	a.generate.On().BnClicked(a.onGenerate)
 	a.show.box.On().BnClicked(func() { a.showPassword(a.show.box.IsChecked()) })
 	a.pw.On().EnChange(func() { a.clearBad() })
 	a.pw2.On().EnChange(func() { a.clearBad() })
 	a.main.On().BnClicked(a.onMain)
 	a.other.On().BnClicked(a.onOther)
+}
+
+// open asks for files, or for a folder, and plans what to do with them.
+func (a *App) open(folder bool) {
+	if paths := openDialog(a.wnd.Hwnd(), folder); len(paths) > 0 {
+		a.drop(paths)
+	}
 }
 
 // drop plans what to do with what was dropped or opened.
@@ -309,7 +315,7 @@ func (a *App) showPage(page int) {
 		a.progress.SetPos(0)
 		a.progress.SetState(co.PBST_NORMAL)
 	case pageDone:
-		a.main.SetText("Show in &folder")
+		a.main.SetText("Show in f&older")
 		a.other.SetText("&Back")
 		a.main.Focus()
 	}

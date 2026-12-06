@@ -37,6 +37,21 @@ to it first, so when something goes wrong or you cancel, nothing is left.
 Archives with a password and other things cannot be dropped at the same
 time: lock4win would not know whether to take a password off or put one on.
 
+## Menu and keys
+
+| Menu                       | Key          |                                                  |
+| -------------------------- | ------------ | ------------------------------------------------ |
+| File, Open File...         | Ctrl+O       | files to encrypt, or archives to decrypt         |
+| File, Open Folder...       | Ctrl+Shift+O | a folder to encrypt                              |
+| File, Exit                 | Ctrl+W       |                                                  |
+| Help, View Help            | F1           | this page                                        |
+| Help, Check for Updates... |              | installs a newer release, or opens its page      |
+| Help, About lock4win       |              | the version                                      |
+
+Enter is the main button (Encrypt, Decrypt, Show in folder) and Esc the
+other one (Cancel, Back). Check for Updates is never done by itself; in a
+portable copy it opens the download page instead of installing.
+
 ## The encryption
 
 The zip gets AES-256 encryption, as WinZip and 7-Zip make it. Explorer
@@ -109,7 +124,8 @@ It runs on 64-bit Windows 10 and 11.
 
 ## Data
 
-lock4win keeps no settings and no passwords, and uses no network.
+lock4win keeps no settings and no passwords. The only network access is
+the update check you start yourself.
 
 ## Build (on Linux)
 
@@ -157,8 +173,11 @@ first.
   password, `source.go` reads files and folders, zip, 7z and rar,
   `convert.go` plans what to do with a drop and writes the zip.
 - `internal/ui`: the window. `app.go` the pages (drop, password, work,
-  done), `theme.go` light and dark, `api.go` the Win32 functions that
-  Windigo does not wrap, and the clipboard.
+  done), `menu.go` the menu and its keys, `about.go` the About window and
+  the update check, `theme.go` light and dark, `api.go` the Win32
+  functions that Windigo does not wrap, and the clipboard.
+- `internal/update`: asks GitHub for the latest release and downloads its
+  MSI.
 - `cmd/lock4win`: the program.
 - `tools/genicon`, `tools/mkico`: the icon.
 

@@ -22,12 +22,15 @@ import (
 
 // palette holds the colours of one mode (COLORREF, 0x00BBGGRR).
 type palette struct {
-	text   uint32
-	dim    uint32 // text that matters less
-	dialog uint32 // the background of the window
-	field  uint32 // the lists and the log
-	accent uint32 // links
-	bad    uint32 // a wrong password
+	text         uint32
+	textDisabled uint32 // menu items that cannot be chosen now
+	dim          uint32 // text that matters less
+	dialog       uint32 // the background of the window
+	field        uint32 // the lists and the log
+	accent       uint32 // links
+	bad          uint32 // a wrong password
+	bar          uint32 // the menu bar, painted here in dark mode
+	barHot       uint32 // the menu bar item under the mouse
 }
 
 var (
@@ -36,15 +39,20 @@ var (
 		bad:    0x001C2BC4, // #C42B1C
 	}
 	darkPalette = palette{
-		text:   0x00FFFFFF,
-		dim:    0x00A0A0A0,
-		dialog: 0x00202020,
-		field:  0x002D2D2D,
-		accent: 0x00FFCD60, // #60CDFF
-		bad:    0x00A499FF, // #FF99A4
+		text:         0x00FFFFFF,
+		textDisabled: 0x006D6D6D,
+		bar:          0x00202020,
+		barHot:       0x003D3D3D,
+		dim:          0x00A0A0A0,
+		dialog:       0x00202020,
+		field:        0x002D2D2D,
+		accent:       0x00FFCD60, // #60CDFF
+		bad:          0x00A499FF, // #FF99A4
 	}
 	darkMode bool
 	colors   palette
+	// ownBar tells that the menu bar is painted here, which is in dark mode.
+	ownBar bool
 )
 
 // Undocumented uxtheme exports, by ordinal (0 when missing).
@@ -52,6 +60,7 @@ var (
 	uxAllowDarkModeForWindow uintptr // 133
 	uxSetPreferredAppMode    uintptr // 135
 	uxRefreshImmersivePolicy uintptr // 104
+	uxFlushMenuThemes        uintptr // 136
 )
 
 var onWine = isWine()
@@ -67,6 +76,7 @@ func initTheme() {
 				uxAllowDarkModeForWindow = get(133)
 				uxSetPreferredAppMode = get(135)
 				uxRefreshImmersivePolicy = get(104)
+				uxFlushMenuThemes = get(136)
 				if uxSetPreferredAppMode != 0 {
 					syscall.SyscallN(uxSetPreferredAppMode, 1) // AllowDark: follow the system
 				}
@@ -123,9 +133,15 @@ func loadTheme() bool {
 	} else {
 		colors = lightPalette
 		colors.text = sysColor(co.COLOR_WINDOWTEXT)
+		colors.textDisabled = sysColor(co.COLOR_GRAYTEXT)
+		colors.bar = sysColor(co.COLOR_MENUBAR)
 		colors.dim = sysColor(co.COLOR_GRAYTEXT)
 		colors.dialog = sysColor(co.COLOR_BTNFACE)
 		colors.field = sysColor(co.COLOR_WINDOW)
+	}
+	ownBar = dark
+	if changed && uxFlushMenuThemes != 0 {
+		syscall.SyscallN(uxFlushMenuThemes)
 	}
 	return changed
 }

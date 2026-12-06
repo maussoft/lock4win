@@ -30,6 +30,19 @@ var (
 	procLoadCursorW           = user32.NewProc("LoadCursorW")
 	procFindResourceW         = kernel32.NewProc("FindResourceW")
 	procIsWindowEnabled       = user32.NewProc("IsWindowEnabled")
+	procAppendMenuW           = user32.NewProc("AppendMenuW")
+	procEnableMenuItem        = user32.NewProc("EnableMenuItem")
+	procSetMenuInfo           = user32.NewProc("SetMenuInfo")
+	procGetMenuBarInfo        = user32.NewProc("GetMenuBarInfo")
+	procGetMenuItemInfoW      = user32.NewProc("GetMenuItemInfoW")
+	procLoadImageW            = user32.NewProc("LoadImageW")
+	procDrawIconEx            = user32.NewProc("DrawIconEx")
+	procDestroyIcon           = user32.NewProc("DestroyIcon")
+	procDrawTextW             = user32.NewProc("DrawTextW")
+	procFillRect              = user32.NewProc("FillRect")
+	procSelectObject          = gdi32.NewProc("SelectObject")
+	procSetBkMode             = gdi32.NewProc("SetBkMode")
+	procGetTextExtentPoint32W = gdi32.NewProc("GetTextExtentPoint32W")
 	procOpenClipboard         = user32.NewProc("OpenClipboard")
 	procEmptyClipboard        = user32.NewProc("EmptyClipboard")
 	procSetClipboardData      = user32.NewProc("SetClipboardData")
@@ -206,4 +219,57 @@ func setClipboard(format uintptr, data []byte) bool {
 		return false
 	}
 	return true
+}
+
+const (
+	mfString    = 0x0000
+	mfGrayed    = 0x0001
+	mfPopup     = 0x0010
+	mfSeparator = 0x0800
+
+	dtNoPrefix = 0x0800
+	idcArrow   = 32512
+	idcWait    = 32514
+)
+
+type sizeL struct{ cx, cy int32 }
+
+func appendMenu(h win.HMENU, flags uintptr, id uintptr, text string) {
+	var p *uint16
+	if text != "" {
+		p = utf16Ptr(text)
+	}
+	procAppendMenuW.Call(uintptr(h), flags, id, uintptr(unsafe.Pointer(p)))
+}
+
+func enableMenuItem(h win.HMENU, id uint16, on bool) {
+	flags := uintptr(mfGrayed)
+	if on {
+		flags = 0
+	}
+	procEnableMenuItem.Call(uintptr(h), uintptr(id), flags) // MF_BYCOMMAND
+}
+
+func fillRect(hdc uintptr, rc *win.RECT, color uint32) {
+	procFillRect.Call(hdc, uintptr(unsafe.Pointer(rc)), solidBrush(color))
+}
+
+// drawText draws text in a rectangle and returns the height of the text.
+func drawText(hdc uintptr, s string, rc *win.RECT, flags uintptr) int32 {
+	u, _ := syscall.UTF16FromString(s)
+	h, _, _ := procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&u[0])), ^uintptr(0), uintptr(unsafe.Pointer(rc)), flags)
+	return int32(h)
+}
+
+func textWidth(hdc uintptr, s string) int32 {
+	u, _ := syscall.UTF16FromString(s)
+	var sz sizeL
+	procGetTextExtentPoint32W.Call(hdc, uintptr(unsafe.Pointer(&u[0])), uintptr(len(u)-1), uintptr(unsafe.Pointer(&sz)))
+	return sz.cx
+}
+
+// waitCursor shows the hourglass until the returned function is called.
+func waitCursor() func() {
+	old, _, _ := procSetCursor.Call(loadCursor(idcWait))
+	return func() { procSetCursor.Call(old) }
 }
