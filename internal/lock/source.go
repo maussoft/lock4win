@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bodgit/sevenzip"
 	"github.com/nwaples/rardecode/v2"
+	"github.com/unxed/sevenzip"
 	"github.com/yeka/zip"
 )
 

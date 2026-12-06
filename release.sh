@@ -1,7 +1,7 @@
 #!/bin/bash
 #
 # go install github.com/tc-hib/go-winres@latest
-# sudo apt install jq wixl msitools gh
+# sudo apt install jq wixl msitools gh 7zip
 # go install github.com/mevdschee/simplysign-go/cmd/ssctl@latest
 #
 # Code signing uses ssctl (github.com/mevdschee/simplysign-go) with the Certum
@@ -82,6 +82,11 @@ fi
 # Build the exe: icon, manifest and version info (cmd/lock4win/rsrc_windows_amd64.syso,
 # not committed) and the version.
 ~/go/bin/go-winres make --arch amd64,arm64 --out cmd/lock4win/rsrc
+# The tests check lock4win against the full 7-Zip on this computer.
+command -v 7zz >/dev/null || command -v 7z >/dev/null || {
+	echo "the tests need the full 7-Zip: sudo apt install 7zip" >&2
+	exit 1
+}
 go test ./...
 GOOS=windows go vet ./...
 rm -rf dist && mkdir dist

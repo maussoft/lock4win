@@ -1,9 +1,10 @@
 # lock4win
 
 Puts a password on files and folders, and takes it off an archive. Drop
-something on it, type the password, and a new zip is next to the original:
-with a password when you dropped files or a folder, without one when you
-dropped a zip, 7z or rar archive that has one. That is all it does. Written
+something on it, type the password, and a new archive is next to the
+original: a 7z with a password when you dropped files or a folder, a zip
+without one when you dropped a zip, 7z or rar archive that has one. That is
+all it does. Written
 in Go with [Windigo](https://github.com/rodrigocfd/windigo).
 
 Explorer of Windows 11 opens zip, 7z, rar and tar archives, and makes zip,
@@ -16,24 +17,29 @@ ordinary zip that Explorer opens on every Windows, also on Windows 10.
 Drop files, a folder or an archive on the window, on `lock4win.exe` or on
 its shortcut, or right-click them and choose Send to, lock4win. Or use
 File, Open File or Open Folder. Until then the window shows only where to
-drop.
+drop. After that it is one screen: what was dropped and what it becomes,
+the password, and the button that does it, with the progress and the
+result under it. Drop something else and it takes the place.
 
-- **Files and folders** go into one zip with a password. lock4win asks for
-  the password twice; Generate makes a strong one and copies it to the
-  clipboard. The zip is called after what was dropped, for example
-  `Taxes 2026 (encrypted).zip`, or after the folder they are in when you
-  dropped more than one.
+- **Files and folders** go into one 7z archive with a password. lock4win
+  asks for the password twice; Generate makes a strong one and copies it to
+  the clipboard. The archive is called after what was dropped, for example
+  `Taxes 2026 (encrypted).7z`, or after the folder they are in when you
+  dropped more than one. Split cuts it in parts of 1 MiB up to 4 GiB
+  (`.7z.001`, `.7z.002` and on), for mail or a file system with a limit; it
+  is off unless you choose a size.
 - **A zip, 7z or rar archive with a password** becomes a zip without one,
   for example `Taxes 2026 (decrypted).zip`. lock4win asks for the password
   once. Archives that are dropped together are done one after the other,
   and the password of one is tried on the next before lock4win asks again.
 - **A zip, 7z or rar archive without a password**, dropped on its own, has
-  its contents put into a zip with a password, not the archive file itself.
+  its contents put into a 7z archive with a password, not the archive file
+  itself.
 
 The original is never changed or deleted, and nothing is ever overwritten:
-when the name is taken, the new zip gets a number, as in
-`Taxes 2026 (encrypted 2).zip`. The zip is written to a temporary file next
-to it first, so when something goes wrong or you cancel, nothing is left.
+when the name is taken, the new archive gets a number, as in
+`Taxes 2026 (encrypted 2).7z`. It is written to temporary files next to it
+first, so when something goes wrong or you stop, nothing is left.
 
 Archives with a password and other things cannot be dropped at the same
 time: lock4win would not know whether to take a password off or put one on.
@@ -49,28 +55,27 @@ time: lock4win would not know whether to take a password off or put one on.
 | Help, Check for Updates... |              | installs a newer release, or opens its page      |
 | Help, About lock4win       |              | the version                                      |
 
-Enter is the main button (Encrypt, Decrypt, Show in folder) and Esc the
-other one (Cancel, Back). Check for Updates is never done by itself; in a
+Enter is Encrypt or Decrypt, and Esc stops the work. Check for Updates is never done by itself; in a
 portable copy it opens the download page instead of installing.
 
 ## The encryption
 
-The zip gets AES-256 encryption, as WinZip and 7-Zip make it. Explorer
-cannot open such a zip, also not with the password: the other side needs
-lock4win (which turns it into a zip without a password), 7-Zip or WinRAR.
-On macOS the Archive Utility cannot open it either;
-[The Unarchiver](https://theunarchiver.com/) can.
+lock4win writes a 7z archive with AES-256, as 7-Zip makes it with "Encrypt
+file names" on: the names of the files are encrypted too, so without the
+password nobody sees what is in it. Explorer cannot open it with the
+password: the other side needs lock4win (which turns it into a zip without
+a password), 7-Zip, NanaZip or WinRAR. On macOS
+[The Unarchiver](https://theunarchiver.com/) or Keka opens it.
 
-lock4win does not make zips with the old zip encryption (ZipCrypto), which
-Explorer opens with the password: it is easy to break. It does take the
-password off such a zip that another program made.
+lock4win does not make zips with a password: the old zip encryption
+(ZipCrypto), which Explorer opens, is easy to break, and AES zips do not
+encrypt the names. It does take the password off a zip that another
+program made.
 
 Things to know:
 
-- The names of the files in a zip are not encrypted, only their contents.
-  Whoever has the zip sees the names without the password.
-- Send the password another way than the zip: not in the same mail.
-- lock4win does not keep the password. Without it the zip cannot be opened,
+- Send the password another way than the archive: not in the same mail.
+- lock4win does not keep the password. Without it the archive cannot be opened,
   and lock4win cannot help.
 - A password needs 8 characters at least. Generate makes one of 24 letters
   and digits, in groups of four.
@@ -132,7 +137,7 @@ the update check you start yourself.
 
 Install the tools once:
 
-    sudo apt install jq wixl msitools wine
+    sudo apt install jq wixl msitools wine 7zip
     go install github.com/tc-hib/go-winres@latest
 
     go test ./...
@@ -142,11 +147,15 @@ Install the tools once:
 `run.sh` builds `lock4win.exe` and runs it with Wine.
 `LOCK4WIN_THEME=dark ./run.sh` shows the dark colours.
 
-`go test ./...` tests the conversions on any platform. When 7-Zip is
-installed (`7zz`, `7z` or `7za`) it also checks that 7-Zip reads what
-lock4win writes, and that lock4win reads the zip and 7z archives that
-7-Zip makes with a password. There is no test with rar archives yet: no
-free program makes them.
+`go test ./...` tests the conversions on any platform, against the full
+7-Zip that is installed on the computer (`7zz` or `7z`, from the `7zip`
+package; not `7za`): that 7-Zip extracts what lock4win writes, whole and
+split, with the names hidden and a wrong password refused, and that
+lock4win reads the zip and 7z archives that 7-Zip makes with a password.
+Without 7-Zip the tests fail. lock4win itself does not run 7-Zip or come
+with it: it reads and writes 7z with
+[unxed/sevenzip](https://github.com/unxed/sevenzip), in Go. There is no
+test with rar archives yet: no free program makes them.
 
 The icon is `winres/icon.svg`. After changing it, run `go run ./tools/genicon`
 (needs Inkscape) to render the PNG files next to it.
@@ -172,9 +181,9 @@ first.
 - `internal/lock`: the conversions, without a user interface and tested on
   any platform. `detect.go` finds out what was dropped and whether it has a
   password, `source.go` reads files and folders, zip, 7z and rar,
-  `convert.go` plans what to do with a drop and writes the zip.
-- `internal/ui`: the window. `app.go` the pages (drop, password, work,
-  done), `menu.go` the menu and its keys, `about.go` the About window and
+  `convert.go` plans what to do with a drop and writes the archive,
+  `volumes.go` the parts of a split archive.
+- `internal/ui`: the window. `app.go` the one screen, `menu.go` the menu and its keys, `about.go` the About window and
   the update check, `theme.go` light and dark, `api.go` the Win32
   functions that Windigo does not wrap, and the clipboard.
 - `internal/update`: asks GitHub for the latest release and downloads its

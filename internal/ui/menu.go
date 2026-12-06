@@ -94,7 +94,7 @@ func (a *App) menuEvents() {
 func (a *App) allowed(id uint16) bool {
 	switch id {
 	case cmdOpenFile, cmdOpenFolder, cmdUpdate:
-		return a.page != pageWork
+		return !a.working
 	}
 	return true
 }

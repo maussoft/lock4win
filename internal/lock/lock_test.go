@@ -3,6 +3,7 @@ package lock
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/unxed/sevenzip"
 	"github.com/yeka/zip"
 )
 
@@ -41,9 +43,13 @@ func tree(t *testing.T) string {
 	return dir
 }
 
-// contents reads a zip into name -> data, with the password if it has one.
+// contents reads a zip or 7z archive into name -> data, with the password
+// if it has one. Folders end in a slash.
 func contents(t *testing.T, path, password string) map[string]string {
 	t.Helper()
+	if in, _ := Inspect(path); in.Format == SevenZip {
+		return contents7z(t, path, password)
+	}
 	r, err := zip.OpenReader(path)
 	if err != nil {
 		t.Fatal(err)
@@ -56,6 +62,33 @@ func contents(t *testing.T, path, password string) map[string]string {
 		}
 		if strings.HasSuffix(f.Name, "/") {
 			out[f.Name] = ""
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatalf("%s: %v", f.Name, err)
+		}
+		b, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", f.Name, err)
+		}
+		out[f.Name] = string(b)
+	}
+	return out
+}
+
+func contents7z(t *testing.T, path, password string) map[string]string {
+	t.Helper()
+	r, err := sevenzip.OpenReaderWithPassword(path, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	out := map[string]string{}
+	for _, f := range r.File {
+		if f.FileInfo().IsDir() {
+			out[strings.TrimSuffix(f.Name, "/")+"/"] = ""
 			continue
 		}
 		rc, err := f.Open()
@@ -99,11 +132,11 @@ func TestFolderRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filepath.Base(enc) != "Taxes 2026 (encrypted).zip" {
+	if filepath.Base(enc) != "Taxes 2026 (encrypted).7z" {
 		t.Errorf("name %q", filepath.Base(enc))
 	}
 	in, _ := Inspect(enc)
-	if in.Format != Zip || !in.Encrypted {
+	if in.Format != SevenZip || !in.Encrypted {
 		t.Fatalf("inspect: %+v", in)
 	}
 	got := contents(t, enc, pw)
@@ -155,7 +188,7 @@ func TestNeverOverwrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filepath.Base(b) != "Taxes 2026 (encrypted 2).zip" || a == b {
+	if filepath.Base(b) != "Taxes 2026 (encrypted 2).7z" || a == b {
 		t.Errorf("%s, %s", a, b)
 	}
 }
@@ -167,7 +200,7 @@ func TestSeveralFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filepath.Base(enc) != "Taxes 2026 (encrypted).zip" || filepath.Dir(enc) != dir {
+	if filepath.Base(enc) != "Taxes 2026 (encrypted).7z" || filepath.Dir(enc) != dir {
 		t.Errorf("output %s", enc)
 	}
 	if n := names(contents(t, enc, pw)); n != "report.txt sub/ sub/invoice.txt sub/Überweisung.txt" {
@@ -192,7 +225,7 @@ func TestCancel(t *testing.T) {
 	if _, err := Run(ctx, jobs[0], Options{Password: pw}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v", err)
 	}
-	left, _ := filepath.Glob(filepath.Join(filepath.Dir(dir), "*.zip"))
+	left, _ := filepath.Glob(filepath.Join(filepath.Dir(dir), "*.*"))
 	if len(left) != 0 {
 		t.Errorf("left behind: %v", left)
 	}
@@ -241,14 +274,20 @@ func TestBaseName(t *testing.T) {
 
 // --- against 7-Zip, when it is installed ---
 
+// sevenZip finds the full 7-Zip that is installed on this computer, which the
+// tests check lock4win against: what 7-Zip makes, lock4win reads, and
+// what lock4win makes, 7-Zip reads. lock4win itself never runs 7-Zip and
+// does not come with it. Without 7-Zip the tests fail: a release is only
+// made when they ran.
 func sevenZip(t *testing.T) string {
 	t.Helper()
-	for _, name := range []string{"7zz", "7z", "7za"} {
+	// The full 7-Zip, with all its formats: not 7za, which has a few.
+	for _, name := range []string{"7zz", "7z"} {
 		if p, err := exec.LookPath(name); err == nil {
 			return p
 		}
 	}
-	t.Skip("7-Zip is not installed")
+	t.Fatal("the full 7-Zip is not installed: sudo apt install 7zip")
 	return ""
 }
 
@@ -335,7 +374,7 @@ func TestEncryptPlainSevenZip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filepath.Base(enc) != "plain (encrypted).zip" {
+	if filepath.Base(enc) != "plain (encrypted).7z" {
 		t.Errorf("name %s", enc)
 	}
 	if !bytes.Contains([]byte(names(contents(t, enc, pw))), []byte("Taxes 2026/sub/invoice.txt")) {
@@ -465,7 +504,7 @@ func TestLockLeavesOriginals(t *testing.T) {
 		t.Fatalf("zip not in the dropped folder: %s", out)
 	}
 	for name := range contents(t, out, pw) {
-		if strings.HasSuffix(name, ".tmp") || strings.HasSuffix(name, ".zip") {
+		if strings.HasSuffix(name, ".tmp") || strings.HasSuffix(name, ".7z") {
 			t.Errorf("the zip packed itself: %s", name)
 		}
 	}
@@ -501,27 +540,171 @@ func TestLockLeavesArchive(t *testing.T) {
 	}
 }
 
-// Every file in a zip that lock4win writes has AES-256: the WinZip AES
-// field (0x9901, AE-2) with strength 3. Never ZipCrypto. The reader
-// reports the method inside the AES field, so the 99 of the file is not
-// seen.
-func TestOnlyAES(t *testing.T) {
+// What lock4win writes hides the names of the files: they are in the
+// encrypted header. Not in the bytes of the archive, and 7-Zip cannot
+// list them without the password.
+func TestNamesHidden(t *testing.T) {
 	enc, err := run(t, []string{tree(t)}, Options{Password: pw})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := zip.OpenReader(enc)
+	b, _ := os.ReadFile(enc)
+	for _, name := range []string{"report", "invoice", "Taxes", "sub"} {
+		for _, enc := range [][]byte{[]byte(name), utf16le(name)} {
+			if bytes.Contains(b, enc) {
+				t.Errorf("%q is readable in the archive", name)
+			}
+		}
+	}
+	if _, err := sevenzip.OpenReader(enc); err == nil {
+		t.Error("the list of files opens without a password")
+	}
+	bin := sevenZip(t)
+	out, err := exec.Command(bin, "l", "-p", enc).CombinedOutput()
+	if err == nil || bytes.Contains(out, []byte("invoice")) {
+		t.Errorf("7-Zip lists the files without the password:\n%s", out)
+	}
+	out, err = exec.Command(bin, "l", "-p"+pw, enc).CombinedOutput()
+	if err != nil || !bytes.Contains(out, []byte("invoice.txt")) {
+		t.Errorf("7-Zip does not list the files with the password: %v\n%s", err, out)
+	}
+}
+
+// utf16le is how 7z stores names.
+func utf16le(s string) []byte {
+	var b []byte
+	for _, r := range s {
+		b = append(b, byte(r), byte(r>>8))
+	}
+	return b
+}
+
+// Split: parts of the size, called .7z.001 and on, that 7-Zip and lock4win
+// open from the first. An archive that fits in one part is not split.
+func TestSplit(t *testing.T) {
+	bin := sevenZip(t)
+	dir := tree(t)
+	noise := make([]byte, 300_000) // does not compress
+	rand.Read(noise)
+	os.WriteFile(filepath.Join(dir, "noise.bin"), noise, 0o644)
+
+	const part = 100_000
+	enc, err := run(t, []string{dir}, Options{Password: pw, Split: part})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
-	for _, f := range r.File {
-		if strings.HasSuffix(f.Name, "/") {
-			continue
+	if filepath.Base(enc) != "Taxes 2026 (encrypted).7z.001" {
+		t.Fatalf("name %s", filepath.Base(enc))
+	}
+	parts, _ := filepath.Glob(strings.TrimSuffix(enc, ".001") + ".*")
+	if len(parts) != 4 {
+		t.Errorf("%d parts: %v", len(parts), parts)
+	}
+	for _, p := range parts[:len(parts)-1] {
+		if st, _ := os.Stat(p); st.Size() != part {
+			t.Errorf("%s: %d bytes", filepath.Base(p), st.Size())
 		}
-		aes := bytes.Contains(f.Extra, []byte{0x01, 0x99, 0x07, 0x00, 0x02, 0x00, 'A', 'E', 0x03})
-		if !f.IsEncrypted() || !aes {
-			t.Errorf("%s: not AES-256", f.Name)
+	}
+	left, _ := filepath.Glob(filepath.Join(filepath.Dir(dir), "*.tmp"))
+	if len(left) > 0 {
+		t.Errorf("left behind: %v", left)
+	}
+	run7z(t, bin, filepath.Dir(enc), "t", "-p"+pw, enc)
+	dec, err := run(t, []string{enc}, Options{Password: pw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(dec) != "Taxes 2026 (decrypted).zip" {
+		t.Errorf("name %s", filepath.Base(dec))
+	}
+	if got := contents(t, dec, ""); got["Taxes 2026/noise.bin"] != string(noise) {
+		t.Errorf("noise.bin differs: %s", names(got))
+	}
+
+	// Small enough for one part: no number.
+	small, err := run(t, []string{filepath.Join(dir, "report.txt")}, Options{Password: pw, Split: part})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(small) != "report (encrypted).7z" {
+		t.Errorf("name %s", filepath.Base(small))
+	}
+}
+
+// Empty files, and a folder with nothing but empty files, come through.
+func TestEmptyFiles(t *testing.T) {
+	bin := sevenZip(t)
+	dir := filepath.Join(t.TempDir(), "Empty")
+	os.MkdirAll(filepath.Join(dir, "sub"), 0o755)
+	os.WriteFile(filepath.Join(dir, "a.txt"), nil, 0o644)
+	os.WriteFile(filepath.Join(dir, "sub", "b.txt"), nil, 0o644)
+	enc, err := run(t, []string{dir}, Options{Password: pw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run7z(t, bin, filepath.Dir(enc), "t", "-p"+pw, enc)
+	dec, err := run(t, []string{enc}, Options{Password: pw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := names(contents(t, dec, "")); n != "Empty/ Empty/a.txt Empty/sub/ Empty/sub/b.txt" {
+		t.Errorf("names %s", n)
+	}
+}
+
+// 7-Zip extracts what lock4win wrote to the same bytes, names and folders:
+// a tree with deep folders, many files, names in other scripts, empty
+// files and data that does not compress, whole and split.
+func TestSevenZipExtractsOurs(t *testing.T) {
+	bin := sevenZip(t)
+	dir := filepath.Join(t.TempDir(), "Mixed")
+	want := map[string]string{}
+	add := func(name string, data []byte) {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		want["Mixed/"+name] = string(data)
+	}
+	for i := 0; i < 200; i++ {
+		add(fmt.Sprintf("many/file %03d.txt", i), bytes.Repeat([]byte(fmt.Sprintf("line %d\n", i)), i))
+	}
+	add("a/b/c/d/e/f/g/deep.txt", []byte("deep"))
+	add("日本語/ファイル.txt", []byte("names in another script"))
+	add("Ελληνικά/αρχείο.txt", []byte("and another"))
+	add("spaces and (brackets) [x].txt", []byte("odd name"))
+	add("empty.txt", nil)
+	noise := make([]byte, 700_000)
+	rand.Read(noise)
+	add("noise.bin", noise)
+
+	for _, split := range []int64{0, 128 << 10} {
+		enc, err := run(t, []string{dir}, Options{Password: pw, Split: split})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := filepath.Join(t.TempDir(), "out")
+		run7z(t, bin, filepath.Dir(enc), "x", "-p"+pw, "-o"+out, enc)
+		got := map[string]string{}
+		filepath.WalkDir(out, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				b, _ := os.ReadFile(p)
+				rel, _ := filepath.Rel(out, p)
+				got[filepath.ToSlash(rel)] = string(b)
+			}
+			return nil
+		})
+		if len(got) != len(want) {
+			t.Errorf("split %d: %d files, want %d", split, len(got), len(want))
+		}
+		for name, data := range want {
+			if g, ok := got[name]; !ok || g != data {
+				t.Errorf("split %d: %s differs or is missing", split, name)
+			}
+		}
+		if out, err := exec.Command(bin, "t", "-pwrong password", enc).CombinedOutput(); err == nil {
+			t.Errorf("split %d: 7-Zip accepts a wrong password:\n%s", split, out)
 		}
 	}
 }

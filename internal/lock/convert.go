@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/unxed/sevenzip"
 	"github.com/yeka/zip"
 )
 
@@ -20,16 +21,17 @@ import (
 type Mode int
 
 const (
-	Encrypt Mode = iota // put the inputs in a zip with a password
+	Encrypt Mode = iota // put the inputs in a 7z archive with a password
 	Decrypt             // write the contents of an archive to a zip without one
 )
 
-// Job is one zip to write.
+// Job is one archive to write: a 7z archive with a password, or a zip
+// without one.
 type Job struct {
 	Mode   Mode
 	Inputs []Input // one for Decrypt
-	Dir    string  // the folder the zip goes in
-	Name   string  // the name the zip gets, before Output makes it unique
+	Dir    string  // the folder the archive goes in
+	Name   string  // the name it gets, before Output makes it unique
 }
 
 // ErrMixed is returned by Plan for a drop of both archives with a password
@@ -76,7 +78,7 @@ func Plan(paths []string) ([]Job, error) {
 	if name == "" || name == "." || name == string(filepath.Separator) || strings.HasSuffix(name, ":\\") {
 		name = "Archive"
 	}
-	return []Job{{Mode: Encrypt, Inputs: ins, Dir: dir, Name: name + " (encrypted).zip"}}, nil
+	return []Job{{Mode: Encrypt, Inputs: ins, Dir: dir, Name: name + " (encrypted).7z"}}, nil
 }
 
 var (
@@ -99,18 +101,31 @@ func baseName(in Input) string {
 	return stateSuffix.ReplaceAllString(name, "")
 }
 
-// Output gives the path the zip of the job is written to: its name in its
-// folder, with " 2", " 3" and so on added inside the parentheses when a
-// file of that name is there already. Nothing is ever overwritten.
-func (j Job) Output() string {
-	p := filepath.Join(j.Dir, j.Name)
-	if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
-		return p
+// names gives the names the archive can get, one after the other: its
+// name, and then with " 2", " 3" and so on inside the parentheses.
+func (j Job) names() func() string {
+	ext := filepath.Ext(j.Name)
+	stem := strings.TrimSuffix(strings.TrimSuffix(j.Name, ext), ")")
+	i := 0
+	return func() string {
+		i++
+		if i == 1 {
+			return j.Name
+		}
+		return fmt.Sprintf("%s %d)%s", stem, i, ext)
 	}
-	stem := strings.TrimSuffix(j.Name, ").zip")
-	for i := 2; ; i++ {
-		p := filepath.Join(j.Dir, fmt.Sprintf("%s %d).zip", stem, i))
-		if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
+}
+
+// Output gives the path the archive of the job would be written to now:
+// the first of its names that no file has, also not as the first part of
+// a split archive. Nothing is ever overwritten.
+func (j Job) Output() string {
+	next := j.names()
+	for {
+		p := filepath.Join(j.Dir, next())
+		_, err1 := os.Lstat(p)
+		_, err2 := os.Lstat(p + ".001")
+		if errors.Is(err1, fs.ErrNotExist) && errors.Is(err2, fs.ErrNotExist) {
 			return p
 		}
 	}
@@ -119,6 +134,11 @@ func (j Job) Output() string {
 // Options of a conversion.
 type Options struct {
 	Password string
+
+	// Split cuts the 7z archive in parts of this many bytes: name.7z.001,
+	// name.7z.002 and so on. 0, or an archive that fits in one part, is
+	// not split.
+	Split int64
 
 	// Progress is called now and then with how many bytes of the contents
 	// are done, of how many.
@@ -146,21 +166,36 @@ func Run(ctx context.Context, j Job, o Options) (string, error) {
 		total += e.size
 	}
 
-	tmp, err := os.CreateTemp(j.Dir, "~lock4win-*.tmp")
-	if err != nil {
-		return "", err
+	split := int64(0)
+	if j.Mode == Encrypt {
+		split = o.Split
 	}
+	v := newVolumes(j.Dir, split)
 	ok := false
 	defer func() {
 		if !ok {
-			tmp.Close()
-			os.Remove(tmp.Name())
+			v.remove()
 		}
 	}()
 
-	zw := zip.NewWriter(tmp)
 	p := &progress{ctx: ctx, total: total, fn: o.Progress}
 	p.report()
+	var add func(entry) error
+	var finish func() error
+	if j.Mode == Encrypt {
+		// The names are in the header of the archive, which is encrypted
+		// too: without the password not even the list of files is seen.
+		sz, err := sevenzip.NewWriter(v, sevenzip.WithPassword(o.Password), sevenzip.WithSolid(true))
+		if err != nil {
+			return "", err
+		}
+		add = func(e entry) error { return write7z(sz, e, p) }
+		finish = sz.Close
+	} else {
+		zw := zip.NewWriter(v)
+		add = func(e entry) error { return writeZip(zw, e, p) }
+		finish = zw.Close
+	}
 	seen := map[string]bool{}
 	err = src.each(func(e entry) error {
 		if err := ctx.Err(); err != nil {
@@ -174,31 +209,28 @@ func Run(ctx context.Context, j Job, o Options) (string, error) {
 			return nil // the same name twice: Explorer could not extract both
 		}
 		seen[key] = true
-		return writeEntry(zw, e, j.Mode, o, p)
+		return add(e)
 	})
 	if err != nil {
 		return "", err
 	}
-	if err := zw.Close(); err != nil {
+	if err := finish(); err != nil {
 		return "", err
 	}
-	if err := tmp.Close(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	// The name is checked again when the file gets it: a file that got
-	// that name in the meantime, also the original, is never replaced.
-	for {
-		out := j.Output()
-		err := renameNoReplace(tmp.Name(), out)
-		if errors.Is(err, fs.ErrExist) {
-			continue
-		}
-		if err != nil {
-			return "", err
-		}
-		ok = true
-		return out, nil
+	if err := v.Close(); err != nil {
+		return "", err
 	}
+	// The names are checked again when the parts get them: a file that got
+	// such a name in the meantime, also the original, is never replaced.
+	out, err := v.rename(j.names())
+	if err != nil {
+		return "", err
+	}
+	ok = true
+	return out, nil
 }
 
 func (j Job) source(password string) (source, error) {
@@ -229,7 +261,46 @@ func openArchive(in Input, password string) (source, error) {
 	return nil, fmt.Errorf("%s is no archive", in.Path)
 }
 
-func writeEntry(zw *zip.Writer, e entry, mode Mode, o Options, p *progress) error {
+// write7z adds an entry to the 7z archive. The writer of the archive has
+// the password and encrypts.
+func write7z(sz *sevenzip.Writer, e entry, p *progress) error {
+	h := &sevenzip.FileHeader{Name: e.name, Modified: modTime(e), UncompressedSize: uint64(e.size)}
+	if e.dir {
+		h.Attributes = 0x10 // FILE_ATTRIBUTE_DIRECTORY
+	} else {
+		h.Attributes = 0x20 // FILE_ATTRIBUTE_ARCHIVE
+	}
+	w, err := sz.CreateHeader(h)
+	if err != nil {
+		return err
+	}
+	if !e.dir {
+		r, err := e.open()
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(w, &countReader{r: r, p: p})
+		r.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return w.Close()
+}
+
+// modTime is the time of an entry as a time: from another zip that is the
+// local time it has, on this computer.
+func modTime(e entry) time.Time {
+	if e.dos == nil {
+		return e.mod
+	}
+	d, t := e.dos[0], e.dos[1]
+	return time.Date(int(d>>9)+1980, time.Month(d>>5&0xf), int(d&0x1f),
+		int(t>>11), int(t>>5&0x3f), int(t&0x1f)*2, 0, time.Local)
+}
+
+// writeZip adds an entry to the zip without a password.
+func writeZip(zw *zip.Writer, e entry, p *progress) error {
 	h := &zip.FileHeader{Name: e.name, Method: zip.Deflate}
 	if e.dir {
 		h.Name += "/"
@@ -247,12 +318,6 @@ func writeEntry(zw *zip.Writer, e entry, mode Mode, o Options, p *progress) erro
 	}
 	if e.dir {
 		h.ExternalAttrs = 0x10
-	}
-	if mode == Encrypt && !e.dir {
-		// Always AES-256: the old zip encryption (ZipCrypto) is easy to
-		// break, so lock4win only reads it.
-		h.SetEncryptionMethod(zip.AES256Encryption)
-		h.SetPassword(o.Password)
 	}
 	w, err := zw.CreateHeader(h)
 	if err != nil || e.dir {

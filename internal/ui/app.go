@@ -1,8 +1,7 @@
 //go:build windows
 
-// Package ui is the window of lock4win. It has four pages: the drop page
-// that asks for something to convert, the password page, the progress of
-// the work and the result.
+// Package ui is the window of lock4win: one screen with what was dropped,
+// the password and the button that does the work.
 package ui
 
 import (
@@ -27,16 +26,25 @@ import (
 
 const appName = "lock4win"
 
-// minPassword is the shortest password lock4win puts on a zip. AES does
+// minPassword is the shortest password lock4win encrypts with. AES does
 // not make a short password hard to guess.
 const minPassword = 8
 
-const (
-	pageDrop = iota
-	pagePassword
-	pageWork
-	pageDone
-)
+// splits are the sizes of the parts that an archive can be split in, each
+// four times the one before, up to 4 GiB. 0 is not split.
+var splits = []struct {
+	text string
+	size int64
+}{
+	{"Off", 0},
+	{"1 MiB", 1 << 20},
+	{"4 MiB", 4 << 20},
+	{"16 MiB", 16 << 20},
+	{"64 MiB", 64 << 20},
+	{"256 MiB", 256 << 20},
+	{"1 GiB", 1 << 30},
+	{"4 GiB", 4 << 30},
+}
 
 // checkBox is a check box with a label. In dark mode the label is a
 // separate text: a themed check box draws its text black.
@@ -45,14 +53,17 @@ type checkBox struct {
 	label *ui.Static // nil in light mode
 }
 
-// App is the window and what it knows.
+// App is the window and what it knows. It is one screen: until something
+// is dropped only the drop hint; after that what was dropped, the password
+// and the button that does the work, with its progress and its result
+// under it. A new drop takes the place of the last one.
 type App struct {
 	version string
 
 	wnd        *ui.Main
 	menu       win.HMENU
-	title      *ui.Static
-	subtitle   *ui.Static
+	title      *ui.Static // what was dropped
+	subtitle   *ui.Static // what it becomes
 	dropHint   *ui.Static // all there is before something is dropped
 	pwLabel    *ui.Static
 	pw         *ui.Edit
@@ -60,21 +71,21 @@ type App struct {
 	pw2Label   *ui.Static
 	pw2        *ui.Edit
 	show       checkBox
-	message    *ui.Static
+	splitLabel *ui.Static
+	split      *ui.ComboBox
+	message    *ui.Static // a hint, what went wrong, or what was written
 	progress   *ui.ProgressBar
-	status     *ui.Static
-	main       *ui.Button // the default button: Encrypt, Decrypt, Show in folder
-	other      *ui.Button // Cancel, Back
+	folder     *ui.Button // Show in folder, once something was written
+	main       *ui.Button // Encrypt or Decrypt, and Stop while working
 
 	titleFont uintptr
 
-	page      int
 	jobs      []lock.Job
-	job       int      // the job being done or asked for
-	outputs   []string // the zips that were written
-	password  string   // of the last decrypt that worked, tried on the next
+	job       int      // the job being done, or the next one
+	outputs   []string // what was written
 	generated bool     // the password was generated and copied
 	bad       bool     // message is an error
+	working   bool
 	cancel    context.CancelFunc
 	closing   bool // close the window when the work stops
 }
@@ -108,8 +119,8 @@ func (a *App) build() {
 		return ui.NewStatic(w, ui.OptsStatic().Position(ui.Dpi(x, y)).Size(ui.Dpi(cx, cy)).
 			CtrlStyle(co.SS_LEFT|co.SS_NOPREFIX|style))
 	}
-	a.title = static(24, 16, 472, 32, 0)
-	a.subtitle = static(24, 52, 472, 44, 0)
+	a.title = static(24, 16, 472, 30, co.SS_ENDELLIPSIS)
+	a.subtitle = static(24, 48, 472, 20, co.SS_ENDELLIPSIS)
 
 	// The whole window, in the middle of it. A drop on it goes to the
 	// window, which accepts files.
@@ -120,24 +131,28 @@ func (a *App) build() {
 	label := func(x, y int) *ui.Static {
 		return ui.NewStatic(w, ui.OptsStatic().Position(ui.Dpi(x, y)).Size(ui.Dpi(100, 20)).CtrlStyle(co.SS_LEFT))
 	}
-	a.pwLabel = label(24, 111)
-	a.pw = ui.NewEdit(w, ui.OptsEdit().Position(ui.Dpi(124, 107)).Width(ui.DpiX(270)).
+	a.pwLabel = label(24, 92)
+	a.pw = ui.NewEdit(w, ui.OptsEdit().Position(ui.Dpi(124, 88)).Width(ui.DpiX(270)).
 		CtrlStyle(co.ES_AUTOHSCROLL|co.ES_PASSWORD))
-	a.pw2Label = label(24, 143)
-	a.pw2 = ui.NewEdit(w, ui.OptsEdit().Position(ui.Dpi(124, 139)).Width(ui.DpiX(270)).
+	a.pw2Label = label(24, 124)
+	a.pw2 = ui.NewEdit(w, ui.OptsEdit().Position(ui.Dpi(124, 120)).Width(ui.DpiX(270)).
 		CtrlStyle(co.ES_AUTOHSCROLL|co.ES_PASSWORD))
-	a.generate = ui.NewButton(w, ui.OptsButton().Text("&Generate").Position(ui.Dpi(404, 106)).Width(ui.DpiX(92)))
-	a.show = a.newCheckBox("&Show the password", 124, 170, 270)
-	a.message = static(24, 202, 472, 52, 0)
+	a.generate = ui.NewButton(w, ui.OptsButton().Text("&Generate").Position(ui.Dpi(404, 87)).Width(ui.DpiX(92)))
+	a.show = a.newCheckBox("&Show the password", 124, 150, 270)
+	a.splitLabel = label(24, 184)
+	var texts []string
+	for _, s := range splits {
+		texts = append(texts, s.text)
+	}
+	a.split = ui.NewComboBox(w, ui.OptsComboBox().Position(ui.Dpi(124, 180)).Width(ui.DpiX(120)).
+		Texts(texts...).Select(0).CtrlStyle(co.CBS_DROPDOWNLIST))
+	a.message = static(24, 216, 472, 48, 0)
+	a.progress = ui.NewProgressBar(w, ui.OptsProgressBar().Position(ui.Dpi(24, 248)).Size(ui.Dpi(472, 16)))
 
-	a.progress = ui.NewProgressBar(w, ui.OptsProgressBar().Position(ui.Dpi(24, 110)).Size(ui.Dpi(472, 20)))
-	a.status = static(24, 140, 472, 60, 0)
-
-	// The ids make Enter the main button and Esc the other one.
-	a.main = ui.NewButton(w, ui.OptsButton().Position(ui.Dpi(296, 282)).Width(ui.DpiX(96)).
+	a.folder = ui.NewButton(w, ui.OptsButton().Text("Show in f&older").Position(ui.Dpi(24, 282)).Width(ui.DpiX(120)))
+	// The id makes Enter this button.
+	a.main = ui.NewButton(w, ui.OptsButton().Position(ui.Dpi(400, 282)).Width(ui.DpiX(96)).
 		CtrlId(uint16(co.ID_OK)).CtrlStyle(co.BS_DEFPUSHBUTTON))
-	a.other = ui.NewButton(w, ui.OptsButton().Position(ui.Dpi(400, 282)).Width(ui.DpiX(96)).
-		CtrlId(uint16(co.ID_CANCEL)))
 }
 
 func (a *App) newCheckBox(text string, x, y, cx int) checkBox {
@@ -164,6 +179,13 @@ func (c checkBox) visible(on bool) {
 	}
 }
 
+func (c checkBox) enable(on bool) {
+	c.box.Hwnd().EnableWindow(on)
+	if c.label != nil {
+		c.label.Hwnd().EnableWindow(on)
+	}
+}
+
 func vis(on bool, ctrls ...interface{ Hwnd() win.HWND }) {
 	for _, c := range ctrls {
 		if on {
@@ -171,6 +193,12 @@ func vis(on bool, ctrls ...interface{ Hwnd() win.HWND }) {
 		} else {
 			c.Hwnd().ShowWindow(co.SW_HIDE)
 		}
+	}
+}
+
+func enable(on bool, ctrls ...interface{ Hwnd() win.HWND }) {
+	for _, c := range ctrls {
+		c.Hwnd().EnableWindow(on)
 	}
 }
 
@@ -192,13 +220,13 @@ func (a *App) events(paths []string) {
 		a.dropHint.Hwnd().SetWindowText("Drop files, a folder or an archive here")
 		a.pwLabel.Hwnd().SetWindowText("&Password:")
 		a.pw2Label.Hwnd().SetWindowText("&Repeat:")
+		a.splitLabel.Hwnd().SetWindowText("Spli&t:")
 		winsh.DragAcceptFiles(a.wnd.Hwnd(), true)
 		themeWindow(a.wnd.Hwnd())
 		a.themeMenu()
+		a.layout()
 		if len(paths) > 0 {
 			a.drop(paths)
-		} else {
-			a.showPage(pageDrop)
 		}
 		return 0
 	})
@@ -206,7 +234,7 @@ func (a *App) events(paths []string) {
 	on.WmDropFiles(func(p ui.WmDropFiles) {
 		files, _ := p.HDrop().DragQueryFile()
 		p.HDrop().DragFinish()
-		if a.page != pageWork && len(files) > 0 {
+		if !a.working && len(files) > 0 {
 			a.wnd.Hwnd().SetForegroundWindow()
 			a.drop(files)
 		}
@@ -214,9 +242,7 @@ func (a *App) events(paths []string) {
 	on.WmCtlColorStatic(func(p ui.WmCtlColor) win.HBRUSH {
 		back, text := colors.dialog, colors.text
 		switch p.HwndControl() {
-		case a.subtitle.Hwnd(), a.status.Hwnd():
-			text = colors.dim
-		case a.dropHint.Hwnd():
+		case a.subtitle.Hwnd(), a.dropHint.Hwnd():
 			text = colors.dim
 		case a.message.Hwnd():
 			if a.bad {
@@ -239,10 +265,16 @@ func (a *App) events(paths []string) {
 		return win.HBRUSH(solidBrush(colors.field))
 	})
 	on.Wm(co.WM(dmGetDefId), func(_ ui.Wm) uintptr {
-		if a.page == pagePassword || a.page == pageDone {
+		if a.jobs != nil {
 			return dcHasDefId<<16 | uintptr(co.ID_OK)
 		}
 		return 0
+	})
+	// Esc stops the work.
+	on.WmCommandAccelMenu(uint16(co.ID_CANCEL), func() {
+		if a.working {
+			a.stop()
+		}
 	})
 	on.Wm(co.WM(wmSettingChange), func(p ui.Wm) uintptr {
 		if p.LParam != 0 && windows.UTF16PtrToString(*(**uint16)(unsafe.Pointer(&p.LParam))) == "ImmersiveColorSet" && loadTheme() {
@@ -253,7 +285,7 @@ func (a *App) events(paths []string) {
 		return 0
 	})
 	on.WmClose(func() {
-		if a.page == pageWork {
+		if a.working {
 			a.closing = true
 			a.cancel()
 			return
@@ -266,8 +298,19 @@ func (a *App) events(paths []string) {
 	a.show.box.On().BnClicked(func() { a.showPassword(a.show.box.IsChecked()) })
 	a.pw.On().EnChange(func() { a.clearBad() })
 	a.pw2.On().EnChange(func() { a.clearBad() })
-	a.main.On().BnClicked(a.onMain)
-	a.other.On().BnClicked(a.onOther)
+	a.split.On().CbnSelChange(func() { a.describe() })
+	a.folder.On().BnClicked(func() {
+		if len(a.outputs) > 0 {
+			showInFolder(a.outputs[len(a.outputs)-1])
+		}
+	})
+	a.main.On().BnClicked(func() {
+		if a.working {
+			a.stop()
+		} else {
+			a.start()
+		}
+	})
 }
 
 // open asks for files, or for a folder, and plans what to do with them.
@@ -277,7 +320,8 @@ func (a *App) open(folder bool) {
 	}
 }
 
-// drop plans what to do with what was dropped or opened.
+// drop plans what to do with what was dropped or opened, in the place of
+// what was there.
 func (a *App) drop(paths []string) {
 	jobs, err := lock.Plan(paths)
 	if err != nil {
@@ -285,95 +329,89 @@ func (a *App) drop(paths []string) {
 		return
 	}
 	a.jobs, a.job, a.outputs = jobs, 0, nil
-	a.password, a.generated = "", false
+	a.generated = false
 	a.pw.SetText("")
 	a.pw2.SetText("")
-	a.askPassword("")
+	a.showPassword(false)
+	a.describe()
+	a.setMessage(a.hint(), false)
+	a.layout()
+	a.pw.Focus()
 }
 
-func (a *App) showPage(page int) {
-	a.page = page
-	encrypt := page == pagePassword && a.jobs[a.job].Mode == lock.Encrypt
-	vis(page == pageDrop, a.dropHint)
-	vis(page != pageDrop, a.title, a.subtitle)
-	vis(page == pagePassword, a.pwLabel, a.pw, a.message)
-	vis(encrypt, a.generate, a.pw2Label, a.pw2)
-	a.show.visible(page == pagePassword)
-	vis(page == pageWork || page == pageDone, a.status)
-	vis(page == pageWork, a.progress)
-	vis(page == pagePassword || page == pageDone, a.main)
-	vis(page != pageDrop, a.other)
-	a.other.Hwnd().EnableWindow(true)
+// encrypting tells whether what is loaded is encrypted (or decrypted).
+func (a *App) encrypting() bool {
+	return a.jobs != nil && a.jobs[0].Mode == lock.Encrypt
+}
 
-	switch page {
-	case pageDrop:
-		a.wnd.Hwnd().SetFocus()
-	case pagePassword:
-		a.main.SetText(map[bool]string{true: "&Encrypt", false: "&Decrypt"}[encrypt])
-		a.other.SetText("Cancel")
-		a.pw.Focus()
-	case pageWork:
-		a.other.SetText("Cancel")
-		a.progress.SetMarquee(false)
-		a.progress.SetRange(0, 1000)
-		a.progress.SetPos(0)
-		a.progress.SetState(co.PBST_NORMAL)
-	case pageDone:
-		a.main.SetText("Show in f&older")
-		a.other.SetText("&Back")
-		a.main.Focus()
+// layout shows the controls for what is loaded and what is going on.
+func (a *App) layout() {
+	loaded := a.jobs != nil
+	enc := a.encrypting()
+	vis(!loaded, a.dropHint)
+	vis(loaded, a.title, a.subtitle, a.pwLabel, a.pw, a.message, a.main)
+	vis(enc, a.generate, a.pw2Label, a.pw2, a.splitLabel, a.split)
+	a.show.visible(loaded)
+	vis(a.working, a.progress)
+	vis(loaded && len(a.outputs) > 0 && !a.working, a.folder)
+
+	idle := !a.working
+	enable(idle, a.pw, a.pw2, a.generate, a.split, a.pwLabel, a.pw2Label, a.splitLabel)
+	a.show.enable(idle)
+	switch {
+	case a.working:
+		a.main.SetText("Stop")
+	case enc:
+		a.main.SetText("&Encrypt")
+	default:
+		a.main.SetText("&Decrypt")
 	}
 }
 
-func (a *App) setTitle(title, sub string) {
+// describe shows what is loaded and what it becomes.
+func (a *App) describe() {
+	if a.jobs == nil {
+		return
+	}
+	j := a.jobs[a.job]
+	in := j.Inputs[0]
+	title := filepath.Base(in.Path)
+	switch {
+	case len(a.jobs) > 1:
+		title = fmt.Sprintf("%d archives", len(a.jobs))
+	case len(j.Inputs) > 1:
+		title = fmt.Sprintf("%d items from %s", len(j.Inputs), filepath.Base(j.Dir))
+	}
+	out := filepath.Base(j.Output())
+	var sub string
+	switch {
+	case len(a.jobs) > 1:
+		sub = fmt.Sprintf("Each becomes a zip without a password, next to it. Now: %s.", filepath.Base(in.Path))
+	case j.Mode == lock.Decrypt:
+		sub = "Becomes " + out + " without a password, next to it."
+	case a.splitSize() > 0:
+		sub = fmt.Sprintf("Becomes %s.001 and on, in parts of %s, next to it.", out, splits[a.split.SelectedIndex()].text)
+	default:
+		sub = "Becomes " + out + " with a password, next to it."
+	}
 	a.title.Hwnd().SetWindowText(title)
 	a.subtitle.Hwnd().SetWindowText(sub)
 }
 
-// describe tells what a job reads and writes, for the subtitle.
-func describe(j lock.Job) string {
-	var what string
-	in := j.Inputs[0]
-	switch {
-	case len(j.Inputs) > 1:
-		what = fmt.Sprintf("%d items", len(j.Inputs))
-	case in.Dir:
-		what = "the folder " + filepath.Base(in.Path)
-	case j.Mode == lock.Encrypt && in.Format != lock.Plain:
-		what = "the contents of " + filepath.Base(in.Path)
-	default:
-		what = filepath.Base(in.Path)
+func (a *App) splitSize() int64 {
+	i := a.split.SelectedIndex()
+	if i < 0 || i >= len(splits) {
+		return 0
 	}
-	return fmt.Sprintf("From %s to %s, next to it.", what, filepath.Base(j.Output()))
-}
-
-// askPassword shows the password page for the current job, with a
-// message when the last try went wrong.
-func (a *App) askPassword(bad string) {
-	j := a.jobs[a.job]
-	title := "Encrypt"
-	if j.Mode == lock.Decrypt {
-		title = "Decrypt"
-		if len(a.jobs) > 1 {
-			title = fmt.Sprintf("Decrypt %d of %d", a.job+1, len(a.jobs))
-		}
-	}
-	a.setTitle(title, describe(j))
-	a.showPage(pagePassword)
-	if bad != "" {
-		a.setMessage(bad, true)
-		a.pw.SetSelection(0, -1)
-	} else {
-		a.setMessage(a.hint(), false)
-	}
+	return splits[i].size
 }
 
 // hint is the message under the password when nothing is wrong.
 func (a *App) hint() string {
-	if a.page != pagePassword || a.jobs[a.job].Mode == lock.Decrypt {
-		return ""
+	if !a.encrypting() {
+		return "Type the password of the archive."
 	}
-	return "AES-256. Explorer cannot open it with the password: the other side needs lock4win or 7-Zip. Send the password another way than the zip."
+	return "7z with AES-256: also the names of the files are encrypted. It opens in lock4win and 7-Zip. Send the password another way than the archive."
 }
 
 func (a *App) setMessage(text string, bad bool) {
@@ -432,35 +470,13 @@ func (a *App) onGenerate() {
 	}
 }
 
-func (a *App) onMain() {
-	switch a.page {
-	case pagePassword:
-		a.start()
-	case pageDone:
-		if len(a.outputs) > 0 {
-			showInFolder(a.outputs[len(a.outputs)-1])
-		}
-	}
-}
-
-func (a *App) onOther() {
-	switch a.page {
-	case pageWork:
-		a.cancel()
-		a.other.Hwnd().EnableWindow(false)
-	default:
-		a.jobs = nil
-		a.pw.SetText("")
-		a.pw2.SetText("")
-		a.showPage(pageDrop)
-	}
-}
-
-// start checks the password and does the current job.
+// start checks the password and does the jobs from the current one.
 func (a *App) start() {
-	j := a.jobs[a.job]
+	if a.jobs == nil {
+		return
+	}
 	pw := a.pw.Text()
-	if j.Mode == lock.Encrypt {
+	if a.encrypting() {
 		switch {
 		case len([]rune(pw)) < minPassword:
 			a.setMessage(fmt.Sprintf("The password needs %d characters at least. Generate makes a strong one.", minPassword), true)
@@ -474,27 +490,43 @@ func (a *App) start() {
 		}
 	} else if pw == "" {
 		a.setMessage("Type the password of the archive.", true)
+		a.pw.Focus()
 		return
 	}
+	if a.job >= len(a.jobs) {
+		a.job = 0 // all done before: again, to new names
+	}
 	a.run(pw)
+}
+
+func (a *App) stop() {
+	if a.cancel != nil {
+		a.cancel()
+	}
+	a.main.Hwnd().EnableWindow(false)
 }
 
 // run does the current job with the password, on its own goroutine.
 func (a *App) run(pw string) {
 	j := a.jobs[a.job]
-	opts := lock.Options{Password: pw}
-	verb := map[lock.Mode]string{lock.Encrypt: "Encrypting", lock.Decrypt: "Decrypting"}[j.Mode]
-	a.setTitle(verb, describe(j))
-	a.status.Hwnd().SetWindowText("")
-	a.showPage(pageWork)
+	opts := lock.Options{Password: pw, Split: a.splitSize()}
+	a.working = true
+	a.describe()
+	a.progress.SetRange(0, 1000)
+	a.progress.SetPos(0)
+	a.setMessage("", false)
+	a.layout()
+	a.main.Hwnd().EnableWindow(true)
+	a.main.Focus()
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
+	verb := map[lock.Mode]string{lock.Encrypt: "Encrypting", lock.Decrypt: "Decrypting"}[j.Mode]
 	opts.Progress = func(done, total int64) {
 		a.wnd.UiThread(func() {
 			if total > 0 {
 				a.progress.SetPos(int(done * 1000 / total))
 			}
-			a.status.Hwnd().SetWindowText(fmt.Sprintf("%s of %s", size(done), size(total)))
+			a.setMessage(fmt.Sprintf("%s: %s of %s", verb, size(done), size(total)), false)
 		})
 	}
 	go func() {
@@ -504,63 +536,64 @@ func (a *App) run(pw string) {
 	}()
 }
 
-// finished goes on after a job: to the next one, to the password page
-// when the password was wrong, or to the result.
+// finished goes on after a job: to the next one with the same password,
+// or it tells what happened.
 func (a *App) finished(pw, out string, err error) {
 	if a.closing {
 		a.wnd.Hwnd().DestroyWindow()
 		return
 	}
-	j := a.jobs[a.job]
+	a.working = false
+	a.main.Hwnd().EnableWindow(true)
+	defer a.layout()
 	switch {
 	case errors.Is(err, context.Canceled):
-		a.askPassword("Stopped. Nothing was written.")
+		a.setMessage("Stopped. Nothing was written.", true)
 		return
 	case errors.Is(err, lock.ErrWrongPassword):
-		a.password = ""
-		a.askPassword("The password is wrong, or the archive is damaged.")
+		name := ""
+		if len(a.jobs) > 1 {
+			name = " of " + filepath.Base(a.jobs[a.job].Inputs[0].Path)
+		}
+		a.setMessage("The password"+name+" is wrong, or the archive is damaged.", true)
+		a.pw.Focus()
+		a.pw.SetSelection(0, -1)
 		return
 	case err != nil:
-		a.setTitle("Not done", describe(j))
-		a.status.Hwnd().SetWindowText(err.Error() + "\r\n\r\nNothing was written.")
-		a.showPage(pageDone)
-		vis(len(a.outputs) > 0, a.main)
+		a.setMessage(err.Error()+" Nothing was written.", true)
 		return
 	}
 	a.outputs = append(a.outputs, out)
-	if j.Mode == lock.Decrypt {
-		a.password = pw
-	}
-	if a.job+1 < len(a.jobs) {
-		a.job++
+	a.job++
+	if a.job < len(a.jobs) {
 		// Archives that come together often have the same password.
-		if a.password != "" {
-			a.run(a.password)
-		} else {
-			a.askPassword("")
-		}
+		a.run(pw)
 		return
 	}
 	a.done()
 }
 
+// done tells what was written. What was dropped stays, and another drop
+// takes its place.
 func (a *App) done() {
 	var names []string
 	for _, o := range a.outputs {
 		names = append(names, filepath.Base(o))
 	}
-	body := "Written next to the original: " + strings.Join(names, ", ") + "."
-	if a.jobs[0].Mode == lock.Encrypt {
-		body += "\r\n\r\nThe original is still there. lock4win does not keep the password: without it the zip cannot be opened."
-		a.setTitle("Encrypted", "")
+	msg := "Written next to the original: " + strings.Join(names, ", ") + "."
+	if a.encrypting() {
+		if strings.HasSuffix(a.outputs[0], ".001") {
+			msg = "Written in parts next to the original, from " + names[0] + " on: keep them together."
+		}
+		msg += " Without the password it cannot be opened: lock4win does not keep it."
 	} else {
-		body += "\r\n\r\nExplorer opens it like any zip. The original is still there."
-		a.setTitle("Decrypted", "")
+		msg += " Explorer opens it like any zip."
 	}
-	a.status.Hwnd().SetWindowText(body)
+	a.setMessage(msg, false)
 	a.pw.SetText("")
 	a.pw2.SetText("")
-	a.showPage(pageDone)
+	a.showPassword(false)
+	a.folder.Focus()
 }
 
 // size is a number of bytes for people.
