@@ -14,8 +14,9 @@ ordinary zip that Explorer opens on every Windows, also on Windows 10.
 ## Using it
 
 Drop files, a folder or an archive on the window, on `lock4win.exe` or on
-its shortcut, or right-click them and choose Send to, lock4win. Or use Open
-file or Open folder in the window.
+its shortcut, or right-click them and choose Send to, lock4win. Or use
+File, Open File or Open Folder. Until then the window shows only where to
+drop.
 
 - **Files and folders** go into one zip with a password. lock4win asks for
   the password twice; Generate makes a strong one and copies it to the

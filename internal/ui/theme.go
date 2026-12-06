@@ -177,7 +177,7 @@ func themeControl(h win.HWND) {
 	case "Button", "ScrollBar":
 		name = "DarkMode_Explorer"
 	case "Edit":
-		name = "DarkMode_Explorer" // its scrollbar
+		name = "DarkMode_CFD" // the dark frame of the file dialogs
 	case "SysListView32":
 		themeListView(h)
 		return

@@ -53,9 +53,7 @@ type App struct {
 	menu       win.HMENU
 	title      *ui.Static
 	subtitle   *ui.Static
-	dropHint   *ui.Static
-	openFile   *ui.Button
-	openFolder *ui.Button
+	dropHint   *ui.Static // all there is before something is dropped
 	pwLabel    *ui.Static
 	pw         *ui.Edit
 	generate   *ui.Button
@@ -113,9 +111,9 @@ func (a *App) build() {
 	a.title = static(24, 16, 472, 32, 0)
 	a.subtitle = static(24, 52, 472, 44, 0)
 
-	a.dropHint = static(24, 104, 472, 110, co.SS_CENTER|co.SS_CENTERIMAGE|co.SS_SUNKEN)
-	a.openFile = ui.NewButton(w, ui.OptsButton().Text("Open f&ile...").Position(ui.Dpi(24, 226)).Width(ui.DpiX(110)))
-	a.openFolder = ui.NewButton(w, ui.OptsButton().Text("Open f&older...").Position(ui.Dpi(142, 226)).Width(ui.DpiX(110)))
+	// The whole window, in the middle of it. A drop on it goes to the
+	// window, which accepts files.
+	a.dropHint = static(0, 0, 520, 330, co.SS_CENTER|co.SS_CENTERIMAGE)
 
 	// The order of creation is the order of Tab, and a label comes right
 	// before its field, so that Alt and its letter go to the field.
@@ -219,7 +217,7 @@ func (a *App) events(paths []string) {
 		case a.subtitle.Hwnd(), a.status.Hwnd():
 			text = colors.dim
 		case a.dropHint.Hwnd():
-			back, text = colors.field, colors.dim
+			text = colors.dim
 		case a.message.Hwnd():
 			if a.bad {
 				text = colors.bad
@@ -230,6 +228,15 @@ func (a *App) events(paths []string) {
 		procSetTextColor.Call(uintptr(p.Hdc()), uintptr(text))
 		procSetBkColor.Call(uintptr(p.Hdc()), uintptr(back))
 		return win.HBRUSH(solidBrush(back))
+	})
+	// The password fields: dark in dark mode, as in psr4win.
+	on.WmCtlColorEdit(func(p ui.WmCtlColor) win.HBRUSH {
+		if !darkMode {
+			return win.HBRUSH(a.wnd.Hwnd().DefWindowProc(co.WM_CTLCOLOREDIT, win.WPARAM(p.Hdc()), win.LPARAM(p.HwndControl())))
+		}
+		procSetTextColor.Call(uintptr(p.Hdc()), uintptr(colors.text))
+		procSetBkColor.Call(uintptr(p.Hdc()), uintptr(colors.field))
+		return win.HBRUSH(solidBrush(colors.field))
 	})
 	on.Wm(co.WM(dmGetDefId), func(_ ui.Wm) uintptr {
 		if a.page == pagePassword || a.page == pageDone {
@@ -254,8 +261,6 @@ func (a *App) events(paths []string) {
 		a.wnd.Hwnd().DestroyWindow()
 	})
 
-	a.openFile.On().BnClicked(func() { a.open(false) })
-	a.openFolder.On().BnClicked(func() { a.open(true) })
 	a.menuEvents()
 	a.generate.On().BnClicked(a.onGenerate)
 	a.show.box.On().BnClicked(func() { a.showPassword(a.show.box.IsChecked()) })
@@ -289,7 +294,8 @@ func (a *App) drop(paths []string) {
 func (a *App) showPage(page int) {
 	a.page = page
 	encrypt := page == pagePassword && a.jobs[a.job].Mode == lock.Encrypt
-	vis(page == pageDrop, a.dropHint, a.openFile, a.openFolder)
+	vis(page == pageDrop, a.dropHint)
+	vis(page != pageDrop, a.title, a.subtitle)
 	vis(page == pagePassword, a.pwLabel, a.pw, a.message)
 	vis(encrypt, a.generate, a.pw2Label, a.pw2)
 	a.show.visible(page == pagePassword)
@@ -301,9 +307,7 @@ func (a *App) showPage(page int) {
 
 	switch page {
 	case pageDrop:
-		a.setTitle("Encrypt or decrypt",
-			"Files and folders go into a zip with a password. An archive with a password (zip, 7z, rar) becomes a zip without one.")
-		a.openFile.Focus()
+		a.wnd.Hwnd().SetFocus()
 	case pagePassword:
 		a.main.SetText(map[bool]string{true: "&Encrypt", false: "&Decrypt"}[encrypt])
 		a.other.SetText("Cancel")
