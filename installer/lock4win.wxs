@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  MSI definition, built with wixl (msitools) by release.sh:
+  wixl -a x64 -D Version=x.y.z -D FileVersion=x.y.z.b -D ExePath=... -D IconPath=... -o out.msi lock4win.wxs
+  It installs per user, without admin rights, into %LOCALAPPDATA%\Programs\lock4win.
+  The UpgradeCode must never change, so new versions replace old ones.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="lock4win" Language="1033" Version="$(var.Version)"
+           Manufacturer="Maussoft B.V." UpgradeCode="2247D05D-4565-4D81-9B24-E68D5D178597">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"
+             Description="lock4win $(var.Version)" Comments="Puts a password on a zip, or takes it off"/>
+    <Media Id="1" Cabinet="lock4win.cab" EmbedCab="yes"/>
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of lock4win is already installed."/>
+
+    <Icon Id="lock4win.ico" SourceFile="$(var.IconPath)"/>
+    <Property Id="ARPPRODUCTICON" Value="lock4win.ico"/>
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/maussoft/lock4win"/>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsFolder" Name="Programs">
+          <Directory Id="INSTALLDIR" Name="lock4win">
+            <!-- Per-user components need a registry key path, not the file. -->
+            <Component Id="MainExecutable" Guid="*" Win64="yes">
+              <!-- The version must be set: an unversioned file never replaces
+                   the versioned exe of the old install during an upgrade, and
+                   removing the old version then deletes it. -->
+              <File Id="lock4win.exe" Name="lock4win.exe" Source="$(var.ExePath)"
+                    DefaultVersion="$(var.FileVersion)"/>
+              <RemoveFolder Id="RemoveInstallDir" On="uninstall"/>
+              <RegistryValue Root="HKCU" Key="Software\lock4win" Name="exe"
+                             Type="integer" Value="1" KeyPath="yes"/>
+            </Component>
+            <!-- "lock4win" works in the Run box and the address bar. -->
+            <Component Id="AppPath" Guid="*" Win64="yes">
+              <RegistryValue Root="HKCU" Key="Software\lock4win" Name="apppath"
+                             Type="integer" Value="1" KeyPath="yes"/>
+              <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\lock4win.exe"
+                             Type="string" Value="[INSTALLDIR]lock4win.exe"/>
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+      <!-- Right-click, Send to, lock4win: the files go to lock4win as
+           arguments, as when they are dropped on it. On Windows 11 "Send to"
+           is under "Show more options". -->
+      <Directory Id="SendToFolder">
+        <Component Id="SendToShortcut" Guid="*">
+          <Shortcut Id="lock4winSendTo" Name="lock4win (encrypt or decrypt)"
+                    Description="Puts a password on a zip, or takes it off"
+                    Target="[INSTALLDIR]lock4win.exe" WorkingDirectory="INSTALLDIR"/>
+          <RegistryValue Root="HKCU" Key="Software\lock4win" Name="sendto"
+                         Type="integer" Value="1" KeyPath="yes"/>
+        </Component>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="StartMenuShortcut" Guid="*">
+          <Shortcut Id="lock4winShortcut" Name="lock4win" Description="Puts a password on a zip, or takes it off"
+                    Target="[INSTALLDIR]lock4win.exe" WorkingDirectory="INSTALLDIR"/>
+          <RegistryValue Root="HKCU" Key="Software\lock4win" Name="shortcut"
+                         Type="integer" Value="1" KeyPath="yes"/>
+        </Component>
+      </Directory>
+    </Directory>
+
+    <!-- Start the app when an update, or an install with the full user
+         interface, is done: not after a silent install (install4win, winget)
+         and not when it is removed. -->
+    <CustomAction Id="LaunchApp" FileKey="lock4win.exe" ExeCommand="" Return="asyncNoWait"/>
+    <InstallExecuteSequence>
+      <Custom Action="LaunchApp" After="InstallFinalize">NOT REMOVE AND UILevel=5</Custom>
+    </InstallExecuteSequence>
+
+    <Feature Id="Main" Level="1">
+      <ComponentRef Id="MainExecutable"/>
+      <ComponentRef Id="AppPath"/>
+      <ComponentRef Id="StartMenuShortcut"/>
+      <ComponentRef Id="SendToShortcut"/>
+    </Feature>
+  </Product>
+</Wix>
