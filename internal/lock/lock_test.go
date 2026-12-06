@@ -423,3 +423,80 @@ func TestRenameNoReplace(t *testing.T) {
 		t.Errorf("replaced: %q", got)
 	}
 }
+
+// sums is sum of every file in a folder, by its path.
+func sums(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			out[p] = sum(t, p)
+		}
+		return err
+	})
+	return out
+}
+
+// Encrypting reads the files and folders that were dropped, and leaves
+// them as they were: after a cancel, after an error and after the zip is
+// written, also when the zip goes into a folder that was dropped.
+func TestLockLeavesOriginals(t *testing.T) {
+	dir := tree(t)
+	before := sums(t, dir)
+
+	jobs, _ := Plan([]string{dir})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	Run(ctx, jobs[0], Options{Password: pw})
+	if _, err := Run(context.Background(), jobs[0], Options{}); err == nil {
+		t.Fatal("no error without a password")
+	}
+	if _, err := run(t, []string{dir}, Options{Password: pw}); err != nil {
+		t.Fatal(err)
+	}
+	// A file and the folder it is in, dropped together: the zip is written
+	// next to the file, inside the dropped folder.
+	file := filepath.Join(dir, "sub", "invoice.txt")
+	out, err := run(t, []string{file, filepath.Join(dir, "sub")}, Options{Password: pw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(out) != filepath.Join(dir, "sub") {
+		t.Fatalf("zip not in the dropped folder: %s", out)
+	}
+	for name := range contents(t, out, pw) {
+		if strings.HasSuffix(name, ".tmp") || strings.HasSuffix(name, ".zip") {
+			t.Errorf("the zip packed itself: %s", name)
+		}
+	}
+
+	after := sums(t, dir)
+	delete(after, out)
+	for p, s := range before {
+		if after[p] != s {
+			t.Errorf("%s changed:\n before %s\n  after %s", p, s, after[p])
+		}
+	}
+	if len(after) != len(before) {
+		t.Errorf("%d files before, %d after (besides the zip)", len(before), len(after))
+	}
+}
+
+// An archive without a password that is encrypted stays as it was.
+func TestLockLeavesArchive(t *testing.T) {
+	bin := sevenZip(t)
+	dir := tree(t)
+	parent := filepath.Dir(dir)
+	run7z(t, bin, parent, "a", "-tzip", "plain.zip", "Taxes 2026")
+	path := filepath.Join(parent, "plain.zip")
+	before := sum(t, path)
+	if _, err := run(t, []string{path}, Options{Password: pw}); err != nil {
+		t.Fatal(err)
+	}
+	if after := sum(t, path); after != before {
+		t.Errorf("changed:\n before %s\n  after %s", before, after)
+	}
+	if in, _ := Inspect(path); in.Encrypted {
+		t.Error("the original got a password")
+	}
+}

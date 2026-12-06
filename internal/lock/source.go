@@ -68,10 +68,17 @@ func cleanName(name string) string {
 
 type diskSource struct {
 	paths []string
+	found []entry // what list found, the first time
 }
 
+// list walks the paths once. Run calls it before it makes its temporary
+// file, and each packs what this found: the zip that is being written can
+// be inside a dropped folder, and must not go into itself.
 func (s *diskSource) list() ([]entry, error) {
-	var out []entry
+	if s.found != nil {
+		return s.found, nil
+	}
+	out := []entry{}
 	for _, p := range s.paths {
 		base := filepath.Dir(p)
 		st, err := os.Lstat(p)
@@ -110,6 +117,7 @@ func (s *diskSource) list() ([]entry, error) {
 			return nil, err
 		}
 	}
+	s.found = out
 	return out, nil
 }
 
