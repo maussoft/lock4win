@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -189,12 +190,20 @@ func Run(ctx context.Context, j Job, o Options) (string, error) {
 	if err := tmp.Close(); err != nil {
 		return "", err
 	}
-	out := j.Output()
-	if err := os.Rename(tmp.Name(), out); err != nil {
-		return "", err
+	// The name is checked again when the file gets it: a file that got
+	// that name in the meantime, also the original, is never replaced.
+	for {
+		out := j.Output()
+		err := renameNoReplace(tmp.Name(), out)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		ok = true
+		return out, nil
 	}
-	ok = true
-	return out, nil
 }
 
 func (j Job) source(password string) (source, error) {

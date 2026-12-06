@@ -3,8 +3,11 @@ package lock
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -337,5 +340,86 @@ func TestEncryptPlainSevenZip(t *testing.T) {
 	}
 	if !bytes.Contains([]byte(names(contents(t, enc, pw))), []byte("Taxes 2026/sub/invoice.txt")) {
 		t.Error("contents missing")
+	}
+}
+
+// sum is the SHA-256 of a file, with its size and time of change.
+func sum(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, _ := os.Stat(path)
+	h := sha256.Sum256(b)
+	return fmt.Sprintf("%x %d %v %v", h, st.Size(), st.ModTime(), st.Mode())
+}
+
+// Decrypting reads the archive with a password and nothing else: it is
+// the same afterwards, byte for byte, also after a wrong password, a
+// cancel, and when its own name is the name the new zip would get.
+func TestOriginalUntouched(t *testing.T) {
+	dir := tree(t)
+	enc, err := run(t, []string{dir}, Options{Password: pw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An encrypted zip called like the result of decrypting it.
+	tricky := filepath.Join(filepath.Dir(enc), "Taxes 2026 (decrypted).zip")
+	b, _ := os.ReadFile(enc)
+	os.WriteFile(tricky, b, 0o444)
+
+	for _, path := range []string{enc, tricky} {
+		before := sum(t, path)
+		if _, err := run(t, []string{path}, Options{Password: "wrong"}); !errors.Is(err, ErrWrongPassword) {
+			t.Fatalf("wrong password: %v", err)
+		}
+		jobs, _ := Plan([]string{path})
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		Run(ctx, jobs[0], Options{Password: pw})
+		out, err := run(t, []string{path}, Options{Password: pw})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out == path {
+			t.Fatalf("wrote over the original %s", path)
+		}
+		if after := sum(t, path); after != before {
+			t.Errorf("%s changed:\n before %s\n  after %s", filepath.Base(path), before, after)
+		}
+		if in, _ := Inspect(path); !in.Encrypted {
+			t.Errorf("%s lost its password", filepath.Base(path))
+		}
+	}
+}
+
+// The same for 7z archives, which the library opens in another way.
+func TestOriginalSevenZipUntouched(t *testing.T) {
+	bin := sevenZip(t)
+	dir := tree(t)
+	parent := filepath.Dir(dir)
+	run7z(t, bin, parent, "a", "-p"+pw, "-mhe=on", "locked.7z", "Taxes 2026")
+	path := filepath.Join(parent, "locked.7z")
+	before := sum(t, path)
+	run(t, []string{path}, Options{Password: "wrong"})
+	if _, err := run(t, []string{path}, Options{Password: pw}); err != nil {
+		t.Fatal(err)
+	}
+	if after := sum(t, path); after != before {
+		t.Errorf("changed:\n before %s\n  after %s", before, after)
+	}
+}
+
+func TestRenameNoReplace(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	os.WriteFile(a, []byte("new"), 0o644)
+	os.WriteFile(b, []byte("original"), 0o644)
+	if err := renameNoReplace(a, b); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("got %v", err)
+	}
+	if got, _ := os.ReadFile(b); string(got) != "original" {
+		t.Errorf("replaced: %q", got)
 	}
 }
