@@ -8,6 +8,8 @@
 #   ./run.sh
 #   ./run.sh ~/Documents/report.pdf     # as if it was dropped on the exe
 #
+#   ./run.sh --demo                     # made up files, for screenshots
+#
 # Arguments are passed to the program. LOCK4WIN_THEME=dark shows the dark
 # colours.
 set -e

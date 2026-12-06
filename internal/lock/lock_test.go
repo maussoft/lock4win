@@ -47,6 +47,9 @@ func tree(t *testing.T) string {
 // if it has one. Folders end in a slash.
 func contents(t *testing.T, path, password string) map[string]string {
 	t.Helper()
+	if st, err := os.Stat(path); err == nil && st.IsDir() {
+		return folder(t, path)
+	}
 	if in, _ := Inspect(path); in.Format == SevenZip {
 		return contents7z(t, path, password)
 	}
@@ -105,6 +108,46 @@ func contents7z(t *testing.T, path, password string) map[string]string {
 	return out
 }
 
+// folder reads a folder as contents reads an archive, with the name of
+// the folder on top.
+func folder(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	base := filepath.Base(dir)
+	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			t.Fatal(err)
+		}
+		rel, _ := filepath.Rel(dir, p)
+		name := base
+		if rel != "." {
+			name += "/" + filepath.ToSlash(rel)
+		}
+		if d.IsDir() {
+			out[name+"/"] = ""
+			return nil
+		}
+		b, _ := os.ReadFile(p)
+		out[name] = string(b)
+		return nil
+	})
+	return out
+}
+
+// extracted reads a folder that an archive was extracted to: name ->
+// data, folders with a slash, without the folder itself.
+func extracted(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for k, v := range folder(t, dir) {
+		_, rest, _ := strings.Cut(k, "/")
+		if rest != "" {
+			out[rest] = v
+		}
+	}
+	return out
+}
+
 func names(m map[string]string) string {
 	var s []string
 	for k := range m {
@@ -116,14 +159,23 @@ func names(m map[string]string) string {
 
 func run(t *testing.T, paths []string, o Options) (string, error) {
 	t.Helper()
-	jobs, err := Plan(paths)
+	j, err := job(paths)
 	if err != nil {
 		return "", err
 	}
-	if len(jobs) != 1 {
-		t.Fatalf("%d jobs", len(jobs))
+	return Run(context.Background(), j, o)
+}
+
+// job is the job for a drop, as the window makes it.
+func job(paths []string) (Job, error) {
+	mode, err := Detect(paths)
+	if err != nil {
+		return Job{}, err
 	}
-	return Run(context.Background(), jobs[0], o)
+	if mode == Decrypt {
+		return DecryptJob(paths[0])
+	}
+	return EncryptJob(paths)
 }
 
 func TestFolderRoundTrip(t *testing.T) {
@@ -149,15 +201,15 @@ func TestFolderRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filepath.Base(dec) != "Taxes 2026 (decrypted).zip" {
-		t.Errorf("name %q", filepath.Base(dec))
+	// The folder that was encrypted is still next to the archive.
+	if filepath.Base(dec) != "Taxes 2026 (2)" || filepath.Dir(dec) != filepath.Dir(enc) {
+		t.Errorf("extracted to %q", dec)
 	}
-	in, _ = Inspect(dec)
-	if in.Encrypted {
-		t.Error("still encrypted")
-	}
-	if g := contents(t, dec, ""); names(g) != want || g["Taxes 2026/sub/Überweisung.txt"] != "ü" {
-		t.Errorf("decrypted: %v", names(g))
+	// Not "Taxes 2026 (2)/Taxes 2026/report.txt": the one folder at the
+	// top of the archive is not repeated.
+	g := extracted(t, dec)
+	if n := names(g); n != "empty/ report.txt sub/ sub/invoice.txt sub/Überweisung.txt" || g["sub/Überweisung.txt"] != "ü" {
+		t.Errorf("extracted: %v", n)
 	}
 }
 
@@ -208,21 +260,34 @@ func TestSeveralFiles(t *testing.T) {
 	}
 }
 
-func TestMixed(t *testing.T) {
+// More than one archive with a password, or one with other things, is
+// not one drop: they are decrypted one at a time.
+func TestOneArchive(t *testing.T) {
 	dir := tree(t)
 	enc, _ := run(t, []string{dir}, Options{Password: pw})
-	_, err := Plan([]string{enc, filepath.Join(dir, "report.txt")})
-	if !errors.Is(err, ErrMixed) {
-		t.Errorf("got %v", err)
+	enc2, _ := run(t, []string{filepath.Join(dir, "report.txt")}, Options{Password: pw})
+	for _, paths := range [][]string{{enc, enc2}, {enc, filepath.Join(dir, "report.txt")}} {
+		if _, err := Detect(paths); !errors.Is(err, ErrOneArchive) {
+			t.Errorf("%v: got %v", paths, err)
+		}
+	}
+	if m, err := Detect([]string{enc}); m != Decrypt || err != nil {
+		t.Errorf("one archive: %v %v", m, err)
+	}
+	if m, err := Detect([]string{dir, filepath.Join(dir, "report.txt")}); m != Encrypt || err != nil {
+		t.Errorf("files: %v %v", m, err)
+	}
+	if _, err := DecryptJob(dir); !errors.Is(err, ErrNotArchive) {
+		t.Errorf("folder: got %v", err)
 	}
 }
 
 func TestCancel(t *testing.T) {
 	dir := tree(t)
-	jobs, _ := Plan([]string{dir})
+	j, _ := job([]string{dir})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := Run(ctx, jobs[0], Options{Password: pw}); !errors.Is(err, context.Canceled) {
+	if _, err := Run(ctx, j, Options{Password: pw}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v", err)
 	}
 	left, _ := filepath.Glob(filepath.Join(filepath.Dir(dir), "*.*"))
@@ -348,18 +413,21 @@ func TestDecryptSevenZipArchives(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := contents(t, dec, "")
-			if got["Taxes 2026/sub/invoice.txt"] != strings.Repeat("invoice line\n", 5000) {
+			if want := strings.TrimSuffix(c.file, filepath.Ext(c.file)); filepath.Base(dec) != want {
+				t.Errorf("extracted to %s, want %s", filepath.Base(dec), want)
+			}
+			got := extracted(t, dec)
+			if got["sub/invoice.txt"] != strings.Repeat("invoice line\n", 5000) {
 				t.Errorf("contents: %s", names(got))
 			}
-			if _, ok := got["Taxes 2026/empty/"]; !ok {
+			if _, ok := got["empty/"]; !ok {
 				t.Errorf("empty folder missing: %s", names(got))
 			}
 		})
 	}
 }
 
-// A 7z without a password, dropped on its own, has its contents encrypted.
+// A 7z without a password is encrypted as it is, as a file.
 func TestEncryptPlainSevenZip(t *testing.T) {
 	bin := sevenZip(t)
 	dir := tree(t)
@@ -377,8 +445,8 @@ func TestEncryptPlainSevenZip(t *testing.T) {
 	if filepath.Base(enc) != "plain (encrypted).7z" {
 		t.Errorf("name %s", enc)
 	}
-	if !bytes.Contains([]byte(names(contents(t, enc, pw))), []byte("Taxes 2026/sub/invoice.txt")) {
-		t.Error("contents missing")
+	if n := names(contents(t, enc, pw)); n != "plain.7z" {
+		t.Errorf("names %s", n)
 	}
 }
 
@@ -396,15 +464,16 @@ func sum(t *testing.T, path string) string {
 
 // Decrypting reads the archive with a password and nothing else: it is
 // the same afterwards, byte for byte, also after a wrong password, a
-// cancel, and when its own name is the name the new zip would get.
+// cancel, and when its name is close to the name of the folder it is extracted to.
 func TestOriginalUntouched(t *testing.T) {
 	dir := tree(t)
 	enc, err := run(t, []string{dir}, Options{Password: pw})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// An encrypted zip called like the result of decrypting it.
-	tricky := filepath.Join(filepath.Dir(enc), "Taxes 2026 (decrypted).zip")
+	// An archive called like the folder it is extracted to, without
+	// an extension.
+	tricky := filepath.Join(filepath.Dir(enc), "Taxes 2026 (encrypted)")
 	b, _ := os.ReadFile(enc)
 	os.WriteFile(tricky, b, 0o444)
 
@@ -413,10 +482,10 @@ func TestOriginalUntouched(t *testing.T) {
 		if _, err := run(t, []string{path}, Options{Password: "wrong"}); !errors.Is(err, ErrWrongPassword) {
 			t.Fatalf("wrong password: %v", err)
 		}
-		jobs, _ := Plan([]string{path})
+		j, _ := job([]string{path})
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		Run(ctx, jobs[0], Options{Password: pw})
+		Run(ctx, j, Options{Password: pw})
 		out, err := run(t, []string{path}, Options{Password: pw})
 		if err != nil {
 			t.Fatal(err)
@@ -483,11 +552,11 @@ func TestLockLeavesOriginals(t *testing.T) {
 	dir := tree(t)
 	before := sums(t, dir)
 
-	jobs, _ := Plan([]string{dir})
+	j, _ := job([]string{dir})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	Run(ctx, jobs[0], Options{Password: pw})
-	if _, err := Run(context.Background(), jobs[0], Options{}); err == nil {
+	Run(ctx, j, Options{Password: pw})
+	if _, err := Run(context.Background(), j, Options{}); err == nil {
 		t.Fatal("no error without a password")
 	}
 	if _, err := run(t, []string{dir}, Options{Password: pw}); err != nil {
@@ -614,10 +683,10 @@ func TestSplit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filepath.Base(dec) != "Taxes 2026 (decrypted).zip" {
+	if filepath.Base(dec) != "Taxes 2026 (2)" {
 		t.Errorf("name %s", filepath.Base(dec))
 	}
-	if got := contents(t, dec, ""); got["Taxes 2026/noise.bin"] != string(noise) {
+	if got := extracted(t, dec); got["noise.bin"] != string(noise) {
 		t.Errorf("noise.bin differs: %s", names(got))
 	}
 
@@ -647,7 +716,7 @@ func TestEmptyFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := names(contents(t, dec, "")); n != "Empty/ Empty/a.txt Empty/sub/ Empty/sub/b.txt" {
+	if n := names(extracted(t, dec)); n != "a.txt sub/ sub/b.txt" {
 		t.Errorf("names %s", n)
 	}
 }
@@ -706,5 +775,78 @@ func TestSevenZipExtractsOurs(t *testing.T) {
 		if out, err := exec.Command(bin, "t", "-pwrong password", enc).CombinedOutput(); err == nil {
 			t.Errorf("split %d: 7-Zip accepts a wrong password:\n%s", split, out)
 		}
+	}
+}
+
+// An archive with more than one thing at the top is extracted as it is,
+// into a folder called after the archive, numbered when that is taken.
+// A wrong password and a stop leave nothing behind.
+func TestExtract(t *testing.T) {
+	dir := tree(t)
+	paths := []string{filepath.Join(dir, "report.txt"), filepath.Join(dir, "sub")}
+	enc, err := run(t, paths, Options{Password: pw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(t.TempDir(), "Taxes 2026 (encrypted).7z")
+	if err := os.Rename(enc, moved); err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Dir(moved)
+	os.WriteFile(filepath.Join(parent, "Taxes 2026"), []byte("a file with the name"), 0o644)
+
+	j, _ := job([]string{moved})
+	if _, err := Run(context.Background(), j, Options{Password: "wrong"}); !errors.Is(err, ErrWrongPassword) {
+		t.Errorf("wrong password: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Run(ctx, j, Options{Password: pw}); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancel: %v", err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(parent, "~lock4win-*")); len(left) > 0 {
+		t.Errorf("left behind: %v", left)
+	}
+
+	var files []string
+	o := Options{Password: pw, File: func(name string) { files = append(files, name) }}
+	dec, err := Run(context.Background(), j, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(dec) != "Taxes 2026 (2)" {
+		t.Errorf("extracted to %s", filepath.Base(dec))
+	}
+	if n := names(extracted(t, dec)); n != "report.txt sub/ sub/invoice.txt sub/Überweisung.txt" {
+		t.Errorf("names %s", n)
+	}
+	if len(files) != 3 {
+		t.Errorf("File called for %v", files)
+	}
+	dec2, err := Run(context.Background(), j, o)
+	if err != nil || filepath.Base(dec2) != "Taxes 2026 (3)" {
+		t.Errorf("again: %s %v", dec2, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(parent, "Taxes 2026")); string(b) != "a file with the name" {
+		t.Error("the file with the name changed")
+	}
+}
+
+func TestRenameDirNoReplace(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	os.MkdirAll(filepath.Join(a, "x"), 0o755)
+	os.MkdirAll(b, 0o755) // empty: still taken
+	if err := renameDirNoReplace(a, b); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(a, "x")); err != nil {
+		t.Error("the folder moved")
+	}
+	if err := renameDirNoReplace(a, filepath.Join(dir, "c")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "c", "x")); err != nil {
+		t.Error("not renamed")
 	}
 }

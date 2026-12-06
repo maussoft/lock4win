@@ -1,5 +1,5 @@
-// Command lock4win puts files and folders in a zip with a password, and
-// takes the password off a zip, 7z or rar archive.
+// Command lock4win puts files and folders in a 7z archive with a password,
+// and extracts a zip, 7z or rar archive with a password to a folder.
 package main
 
 import (
@@ -33,12 +33,17 @@ func main() {
 	defer win.CoUninitialize()
 
 	// The arguments are files: a drop on the exe or on its shortcut, or
-	// "Send to". Options are not, and are skipped.
+	// "Send to". --demo opens with made up files, for screenshots, and
+	// reads and writes nothing. Other options are skipped.
 	var paths []string
+	demo := false
 	for _, a := range os.Args[1:] {
-		if !strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "/") {
+		switch {
+		case a == "--demo" || a == "-demo" || a == "/demo":
+			demo = true
+		case !strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "/"):
 			paths = append(paths, a)
 		}
 	}
-	os.Exit(ui.Run(version, paths))
+	os.Exit(ui.Run(version, paths, demo))
 }

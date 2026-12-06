@@ -1,61 +1,61 @@
 # lock4win
 
-Puts a password on files and folders, and takes it off an archive. Drop
-something on it, type the password, and a new archive is next to the
-original: a 7z with a password when you dropped files or a folder, a zip
-without one when you dropped a zip, 7z or rar archive that has one. That is
-all it does. Written
-in Go with [Windigo](https://github.com/rodrigocfd/windigo).
+Puts a password on files and folders, and takes it off an archive. Encrypt
+puts files and folders in a 7z archive with a password, next to them.
+Decrypt extracts a zip, 7z or rar archive with a password to a folder next
+to it. That is all it does. Written in Go with
+[Windigo](https://github.com/rodrigocfd/windigo).
 
 Explorer of Windows 11 opens zip, 7z, rar and tar archives, and makes zip,
 7z and tar archives, but not with a password. lock4win does only that part,
-and leaves the rest to Explorer: what it writes without a password is an
-ordinary zip that Explorer opens on every Windows, also on Windows 10.
+and leaves the rest to Explorer.
 
 ## Using it
 
-Drop files, a folder or an archive on the window, on `lock4win.exe` or on
-its shortcut, or right-click them and choose Send to, lock4win. Or use
-File, Open File or Open Folder. Until then the window shows only where to
-drop. After that it is one screen: what was dropped and what it becomes,
-the password, and the button that does it, with the progress and the
-result under it. Drop something else and it takes the place.
+lock4win starts with a choice: Encrypt or Decrypt. Dropping something on
+the window, on `lock4win.exe` or on its shortcut, or choosing Send to,
+lock4win on it, makes that choice: one archive with a password is
+decrypted, anything else is encrypted.
 
-- **Files and folders** go into one 7z archive with a password. lock4win
-  asks for the password twice; Generate makes a strong one and copies it to
-  the clipboard. The archive is called after what was dropped, for example
-  `Taxes 2026 (encrypted).7z`, or after the folder they are in when you
-  dropped more than one. Split cuts it in parts of 1 MiB up to 4 GiB
-  (`.7z.001`, `.7z.002` and on), for mail or a file system with a limit; it
-  is off unless you choose a size.
-- **A zip, 7z or rar archive with a password** becomes a zip without one,
-  for example `Taxes 2026 (decrypted).zip`. lock4win asks for the password
-  once. Archives that are dropped together are done one after the other,
-  and the password of one is tried on the next before lock4win asks again.
-- **A zip, 7z or rar archive without a password**, dropped on its own, has
-  its contents put into a 7z archive with a password, not the archive file
-  itself.
+- **Encrypt** has a list of files and folders: drop them on the window, or
+  use Add files and Add folder. Remove takes out what is selected (also the
+  Delete key). Type the password twice, or let Generate make a strong one
+  and copy it to the clipboard. Split cuts the archive in parts of 1 MiB up
+  to 4 GiB (`.7z.001`, `.7z.002` and on), for mail or a file system with a
+  limit; it is off unless you choose a size. The title says what the
+  archive will be called: after what is in it when that is one thing, for
+  example `Taxes 2026 (encrypted).7z`, or after the folder the things are
+  in.
+- **Decrypt** is for one archive at a time. The title names it; type its
+  password. It is extracted to a folder called after the archive, for
+  example `Taxes 2026`. When everything in the archive is in one folder,
+  that folder is not repeated inside. An archive without a password is
+  extracted as well.
+
+The work runs in a window of its own, with its progress and Stop. When it
+is done that window says where the result is, with Show in folder, and
+lock4win goes back to the start. When it is stopped or goes wrong, as with
+a wrong password, it goes back to the page as it was, and says why.
 
 The original is never changed or deleted, and nothing is ever overwritten:
-when the name is taken, the new archive gets a number, as in
-`Taxes 2026 (encrypted 2).7z`. It is written to temporary files next to it
-first, so when something goes wrong or you stop, nothing is left.
-
-Archives with a password and other things cannot be dropped at the same
-time: lock4win would not know whether to take a password off or put one on.
+when the name is taken, the new archive or folder gets a number, as in
+`Taxes 2026 (encrypted 2).7z` or `Taxes 2026 (2)`. It is written under a
+temporary name next to it first, so when something goes wrong or you stop,
+nothing is left.
 
 ## Menu and keys
 
 | Menu                       | Key          |                                                  |
 | -------------------------- | ------------ | ------------------------------------------------ |
-| File, Open File...         | Ctrl+O       | files to encrypt, or archives to decrypt         |
+| File, Open...              | Ctrl+O       | files to encrypt, or the archive to decrypt      |
 | File, Open Folder...       | Ctrl+Shift+O | a folder to encrypt                              |
 | File, Exit                 | Ctrl+W       |                                                  |
 | Help, View Help            | F1           | this page                                        |
 | Help, Check for Updates... |              | installs a newer release, or opens its page      |
 | Help, About lock4win       |              | the version                                      |
 
-Enter is Encrypt or Decrypt, and Esc stops the work. Check for Updates is never done by itself; in a
+Enter is Encrypt or Decrypt, and Esc is Cancel, back to the start; in the
+work window Esc is Stop. Check for Updates is never done by itself; in a
 portable copy it opens the download page instead of installing.
 
 ## The encryption
@@ -63,8 +63,7 @@ portable copy it opens the download page instead of installing.
 lock4win writes a 7z archive with AES-256, as 7-Zip makes it with "Encrypt
 file names" on: the names of the files are encrypted too, so without the
 password nobody sees what is in it. Explorer cannot open it with the
-password: the other side needs lock4win (which turns it into a zip without
-a password), 7-Zip, NanaZip or WinRAR. On macOS
+password: the other side needs lock4win, 7-Zip, NanaZip or WinRAR. On macOS
 [The Unarchiver](https://theunarchiver.com/) or Keka opens it.
 
 lock4win does not make zips with a password: the old zip encryption
@@ -144,7 +143,9 @@ Install the tools once:
     ./run.sh
     ./run.sh ~/Documents/Taxes     # as if the folder was dropped on it
 
-`run.sh` builds `lock4win.exe` and runs it with Wine.
+`run.sh` builds `lock4win.exe` and runs it with Wine. `./run.sh --demo`
+opens it with made up files and archives, for screenshots: the work is
+pretended, and nothing is read or written.
 `LOCK4WIN_THEME=dark ./run.sh` shows the dark colours.
 
 `go test ./...` tests the conversions on any platform, against the full
@@ -183,7 +184,9 @@ first.
   password, `source.go` reads files and folders, zip, 7z and rar,
   `convert.go` plans what to do with a drop and writes the archive,
   `volumes.go` the parts of a split archive.
-- `internal/ui`: the window. `app.go` the one screen, `menu.go` the menu and its keys, `about.go` the About window and
+- `internal/ui`: the window. `app.go` the start page and the
+  Encrypt and Decrypt pages, `work.go` the work window, `demo.go` what
+  `--demo` makes up, `menu.go` the menu and its keys, `about.go` the About window and
   the update check, `theme.go` light and dark, `api.go` the Win32
   functions that Windigo does not wrap, and the clipboard.
 - `internal/update`: asks GitHub for the latest release and downloads its

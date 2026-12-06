@@ -35,7 +35,7 @@ func buildMenu() win.HMENU {
 		appendMenu(bar, mfPopup, uintptr(m), title)
 	}
 	popup("&File",
-		cmdOpenFile, "&Open File...\tCtrl+O",
+		cmdOpenFile, "&Open...\tCtrl+O",
 		cmdOpenFolder, "Open &Folder...\tCtrl+Shift+O",
 		nil,
 		cmdExit, "E&xit")
@@ -74,6 +74,7 @@ func (a *App) menuEvents() {
 		cmdAbout:      func() { showAbout(a) },
 	}
 	for id, fn := range commands {
+		id, fn := id, fn
 		on.WmCommandAccelMenu(id, func() {
 			// A key can ask for what its menu item does not offer now.
 			if a.allowed(id) {
@@ -89,14 +90,10 @@ func (a *App) menuEvents() {
 	a.menuBarEvents()
 }
 
-// allowed tells whether a command can run now: while a zip is written
-// nothing new is opened, and lock4win is not updated.
+// allowed tells whether a command can run now: a folder cannot be
+// decrypted. While the work window is open the menu cannot be reached.
 func (a *App) allowed(id uint16) bool {
-	switch id {
-	case cmdOpenFile, cmdOpenFolder, cmdUpdate:
-		return !a.working
-	}
-	return true
+	return !(id == cmdOpenFolder && a.page == pageDecrypt)
 }
 
 // ---- the menu bar in dark mode ----

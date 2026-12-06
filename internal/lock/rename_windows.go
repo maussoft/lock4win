@@ -27,3 +27,7 @@ func renameNoReplace(from, to string) error {
 	}
 	return err
 }
+
+// renameDirNoReplace gives a folder the name, but only when nothing has
+// that name. MoveFileEx does that for folders too.
+func renameDirNoReplace(from, to string) error { return renameNoReplace(from, to) }

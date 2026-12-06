@@ -11,64 +11,78 @@ import (
 	"regexp"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/unxed/sevenzip"
-	"github.com/yeka/zip"
 )
 
 // Mode is what a job does.
 type Mode int
 
 const (
-	Encrypt Mode = iota // put the inputs in a 7z archive with a password
-	Decrypt             // write the contents of an archive to a zip without one
+	Encrypt Mode = iota // put files and folders in a 7z archive with a password
+	Decrypt             // extract an archive to a folder
 )
 
-// Job is one archive to write: a 7z archive with a password, or a zip
-// without one.
+// Job is one thing to write: a 7z archive with a password, or the folder
+// an archive is extracted to.
 type Job struct {
 	Mode   Mode
 	Inputs []Input // one for Decrypt
-	Dir    string  // the folder the archive goes in
+	Dir    string  // the folder the result goes in
 	Name   string  // the name it gets, before Output makes it unique
 }
 
-// ErrMixed is returned by Plan for a drop of both archives with a password
-// and other things: lock4win would not know whether to take the password
-// off or to put one on.
-var ErrMixed = errors.New("drop archives with a password, or other files and folders, but not both at once")
+var (
+	// ErrOneArchive is returned by Detect for a drop of more than one
+	// archive with a password: they are decrypted one at a time.
+	ErrOneArchive = errors.New("decrypt one archive at a time")
 
-// Plan turns what was dropped into jobs. Archives with a password are
-// decrypted, each to its own zip. Anything else is encrypted, all of it
-// together into one zip; an archive without a password that is dropped on
-// its own has its contents encrypted, not the archive file.
-func Plan(paths []string) ([]Job, error) {
+	// ErrNotArchive is returned by DecryptJob for a file that is no zip,
+	// 7z or rar archive, or a folder.
+	ErrNotArchive = errors.New("this is no zip, 7z or rar archive")
+)
+
+// Detect tells what a drop is for: one archive with a password is to be
+// decrypted, anything else to be encrypted. More than one archive with a
+// password cannot be dropped at once.
+func Detect(paths []string) (Mode, error) {
 	if len(paths) == 0 {
-		return nil, errors.New("nothing to convert")
+		return Encrypt, errors.New("nothing was dropped")
 	}
-	var ins []Input
 	enc := 0
 	for _, p := range paths {
 		in, err := Inspect(p)
 		if err != nil {
-			return nil, err
+			return Encrypt, err
 		}
 		if in.Encrypted {
 			enc++
 		}
-		ins = append(ins, in)
 	}
 	switch {
-	case enc == len(ins):
-		var jobs []Job
-		for _, in := range ins {
-			jobs = append(jobs, Job{Mode: Decrypt, Inputs: []Input{in}, Dir: filepath.Dir(in.Path),
-				Name: baseName(in) + " (decrypted).zip"})
-		}
-		return jobs, nil
+	case enc == 1 && len(paths) == 1:
+		return Decrypt, nil
 	case enc > 0:
-		return nil, ErrMixed
+		return Encrypt, ErrOneArchive
+	}
+	return Encrypt, nil
+}
+
+// EncryptJob puts files and folders together in one 7z archive. Archives
+// among them go in as they are, as files. The archive is called after
+// what is in it when that is one thing, or else after the folder they are
+// in, and goes in that folder.
+func EncryptJob(paths []string) (Job, error) {
+	if len(paths) == 0 {
+		return Job{}, errors.New("nothing to encrypt")
+	}
+	var ins []Input
+	for _, p := range paths {
+		in, err := Inspect(p)
+		if err != nil {
+			return Job{}, err
+		}
+		ins = append(ins, in)
 	}
 	dir := filepath.Dir(ins[0].Path)
 	name := filepath.Base(dir)
@@ -78,7 +92,25 @@ func Plan(paths []string) ([]Job, error) {
 	if name == "" || name == "." || name == string(filepath.Separator) || strings.HasSuffix(name, ":\\") {
 		name = "Archive"
 	}
-	return []Job{{Mode: Encrypt, Inputs: ins, Dir: dir, Name: name + " (encrypted).7z"}}, nil
+	return Job{Mode: Encrypt, Inputs: ins, Dir: dir, Name: name + " (encrypted).7z"}, nil
+}
+
+// DecryptJob extracts an archive to a folder next to it, called after the
+// archive without its extension and without the " (encrypted)" that
+// lock4win added.
+func DecryptJob(path string) (Job, error) {
+	in, err := Inspect(path)
+	if err != nil {
+		return Job{}, err
+	}
+	if in.Dir || in.Format == Plain {
+		return Job{}, ErrNotArchive
+	}
+	name := baseName(in)
+	if name == "" {
+		name = "Archive"
+	}
+	return Job{Mode: Decrypt, Inputs: []Input{in}, Dir: filepath.Dir(in.Path), Name: name}, nil
 }
 
 var (
@@ -101,24 +133,28 @@ func baseName(in Input) string {
 	return stateSuffix.ReplaceAllString(name, "")
 }
 
-// names gives the names the archive can get, one after the other: its
-// name, and then with " 2", " 3" and so on inside the parentheses.
+// names gives the names the result can get, one after the other: its
+// name, and then numbered: "X (encrypted 2).7z" for an archive, "X (2)"
+// for a folder, as Explorer numbers them.
 func (j Job) names() func() string {
-	ext := filepath.Ext(j.Name)
-	stem := strings.TrimSuffix(strings.TrimSuffix(j.Name, ext), ")")
 	i := 0
 	return func() string {
 		i++
-		if i == 1 {
+		switch {
+		case i == 1:
 			return j.Name
+		case j.Mode == Decrypt:
+			return fmt.Sprintf("%s (%d)", j.Name, i)
 		}
+		ext := filepath.Ext(j.Name)
+		stem := strings.TrimSuffix(strings.TrimSuffix(j.Name, ext), ")")
 		return fmt.Sprintf("%s %d)%s", stem, i, ext)
 	}
 }
 
-// Output gives the path the archive of the job would be written to now:
-// the first of its names that no file has, also not as the first part of
-// a split archive. Nothing is ever overwritten.
+// Output gives the path the result of the job would get now: the first of
+// its names that nothing has, also not as the first part of a split
+// archive. Nothing is ever overwritten.
 func (j Job) Output() string {
 	next := j.names()
 	for {
@@ -143,18 +179,31 @@ type Options struct {
 	// Progress is called now and then with how many bytes of the contents
 	// are done, of how many.
 	Progress func(done, total int64)
+
+	// File is called with the name of each file when its turn comes.
+	File func(name string)
 }
 
-// Run writes the zip of the job and returns its path. It writes to a
-// temporary file next to it and gives that the name of the zip only when
+// Run does the job and returns the path of what it wrote. It writes to a
+// temporary file or folder next to it and gives that its name only when
 // all went well; on an error or when ctx is cancelled nothing is left.
 func Run(ctx context.Context, j Job, o Options) (string, error) {
-	if o.Password == "" {
+	if j.Mode == Encrypt && o.Password == "" {
 		return "", errors.New("no password")
 	}
-	src, err := j.source(o.Password)
-	if err != nil {
-		return "", err
+	var src source
+	var err error
+	if j.Mode == Encrypt {
+		var paths []string
+		for _, in := range j.Inputs {
+			paths = append(paths, in.Path)
+		}
+		src = &diskSource{paths: paths}
+	} else {
+		src, err = openArchive(j.Inputs[0], o.Password)
+		if err != nil {
+			return "", err
+		}
 	}
 	defer src.close()
 	list, err := src.list()
@@ -165,39 +214,19 @@ func Run(ctx context.Context, j Job, o Options) (string, error) {
 	for _, e := range list {
 		total += e.size
 	}
-
-	split := int64(0)
-	if j.Mode == Encrypt {
-		split = o.Split
-	}
-	v := newVolumes(j.Dir, split)
-	ok := false
-	defer func() {
-		if !ok {
-			v.remove()
-		}
-	}()
-
 	p := &progress{ctx: ctx, total: total, fn: o.Progress}
 	p.report()
-	var add func(entry) error
-	var finish func() error
 	if j.Mode == Encrypt {
-		// The names are in the header of the archive, which is encrypted
-		// too: without the password not even the list of files is seen.
-		sz, err := sevenzip.NewWriter(v, sevenzip.WithPassword(o.Password), sevenzip.WithSolid(true))
-		if err != nil {
-			return "", err
-		}
-		add = func(e entry) error { return write7z(sz, e, p) }
-		finish = sz.Close
-	} else {
-		zw := zip.NewWriter(v)
-		add = func(e entry) error { return writeZip(zw, e, p) }
-		finish = zw.Close
+		return encrypt(ctx, j, o, src, p)
 	}
+	return extract(ctx, j, o, src, list, p)
+}
+
+// each calls fn for the entries of src, without a name that came before:
+// Windows has one file for names that differ in case only.
+func each(ctx context.Context, src source, o Options, fn func(entry) error) error {
 	seen := map[string]bool{}
-	err = src.each(func(e entry) error {
+	return src.each(func(e entry) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -206,15 +235,34 @@ func Run(ctx context.Context, j Job, o Options) (string, error) {
 			key += "/"
 		}
 		if seen[key] {
-			return nil // the same name twice: Explorer could not extract both
+			return nil
 		}
 		seen[key] = true
-		return add(e)
+		if !e.dir && o.File != nil {
+			o.File(e.name)
+		}
+		return fn(e)
 	})
+}
+
+func encrypt(ctx context.Context, j Job, o Options, src source, p *progress) (string, error) {
+	v := newVolumes(j.Dir, o.Split)
+	ok := false
+	defer func() {
+		if !ok {
+			v.remove()
+		}
+	}()
+	// The names are in the header of the archive, which is encrypted too:
+	// without the password not even the list of files is seen.
+	sz, err := sevenzip.NewWriter(v, sevenzip.WithPassword(o.Password), sevenzip.WithSolid(true))
 	if err != nil {
 		return "", err
 	}
-	if err := finish(); err != nil {
+	if err := each(ctx, src, o, func(e entry) error { return write7z(sz, e, p) }); err != nil {
+		return "", err
+	}
+	if err := sz.Close(); err != nil {
 		return "", err
 	}
 	if err := ctx.Err(); err != nil {
@@ -233,20 +281,117 @@ func Run(ctx context.Context, j Job, o Options) (string, error) {
 	return out, nil
 }
 
-func (j Job) source(password string) (source, error) {
-	if j.Mode == Encrypt {
-		in := j.Inputs[0]
-		if len(j.Inputs) == 1 && !in.Dir && in.Format != Plain {
-			// An archive without a password on its own: its contents.
-			return openArchive(in, "")
-		}
-		var paths []string
-		for _, in := range j.Inputs {
-			paths = append(paths, in.Path)
-		}
-		return &diskSource{paths: paths}, nil
+// extract writes the contents of the archive to a temporary folder next
+// to it, which gets the name of the job when all is there. When all of
+// the archive is in one folder, as in what lock4win encrypted from a
+// folder, that folder is not repeated inside.
+func extract(ctx context.Context, j Job, o Options, src source, list []entry, p *progress) (string, error) {
+	tmp, err := os.MkdirTemp(j.Dir, "~lock4win-*.tmp")
+	if err != nil {
+		return "", err
 	}
-	return openArchive(j.Inputs[0], password)
+	ok := false
+	defer func() {
+		if !ok {
+			os.RemoveAll(tmp)
+		}
+	}()
+	top := topFolder(list)
+	type dirTime struct {
+		path string
+		mod  time.Time
+	}
+	var dirs []dirTime
+	err = each(ctx, src, o, func(e entry) error {
+		name := e.name
+		if top != "" {
+			name = strings.TrimPrefix(strings.TrimPrefix(name, top), "/")
+			if name == "" {
+				return nil
+			}
+		}
+		path := filepath.Join(tmp, filepath.FromSlash(name))
+		if e.dir {
+			if err := os.MkdirAll(path, 0o755); err != nil {
+				return err
+			}
+			dirs = append(dirs, dirTime{path, modTime(e)})
+			return nil
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+		return writeFile(path, e, p)
+	})
+	if err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	// The times of the folders last: a file written in one changes it.
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if t := dirs[i].mod; !t.IsZero() {
+			os.Chtimes(dirs[i].path, t, t)
+		}
+	}
+	next := j.names()
+	for {
+		out := filepath.Join(j.Dir, next())
+		err := renameDirNoReplace(tmp, out)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		ok = true
+		return out, nil
+	}
+}
+
+// topFolder is the folder that all of the list is in, or "" when there is
+// none: more than one thing at the top, or one file.
+func topFolder(list []entry) string {
+	top := ""
+	for _, e := range list {
+		first, rest, more := strings.Cut(e.name, "/")
+		if top == "" {
+			top = first
+		} else if !strings.EqualFold(first, top) {
+			return ""
+		}
+		if !more && !e.dir {
+			return "" // a file at the top
+		}
+		_ = rest
+	}
+	return top
+}
+
+// writeFile writes the contents of an entry to a new file.
+func writeFile(path string, e entry, p *progress) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	r, err := e.open()
+	if err != nil {
+		f.Close()
+		return err
+	}
+	_, err = io.Copy(f, &countReader{r: r, p: p})
+	r.Close()
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if t := modTime(e); !t.IsZero() {
+		os.Chtimes(path, t, t)
+	}
+	return nil
 }
 
 func openArchive(in Input, password string) (source, error) {
@@ -297,63 +442,6 @@ func modTime(e entry) time.Time {
 	d, t := e.dos[0], e.dos[1]
 	return time.Date(int(d>>9)+1980, time.Month(d>>5&0xf), int(d&0x1f),
 		int(t>>11), int(t>>5&0x3f), int(t&0x1f)*2, 0, time.Local)
-}
-
-// writeZip adds an entry to the zip without a password.
-func writeZip(zw *zip.Writer, e entry, p *progress) error {
-	h := &zip.FileHeader{Name: e.name, Method: zip.Deflate}
-	if e.dir {
-		h.Name += "/"
-		h.Method = zip.Store
-	}
-	// Bit 11: the name is UTF-8. Without it Explorer reads the name in
-	// the old code page of DOS.
-	if !isASCII(h.Name) && utf8.ValidString(h.Name) {
-		h.Flags |= 0x800
-	}
-	if e.dos != nil {
-		h.ModifiedDate, h.ModifiedTime = e.dos[0], e.dos[1]
-	} else {
-		h.ModifiedDate, h.ModifiedTime = dosTime(e.mod)
-	}
-	if e.dir {
-		h.ExternalAttrs = 0x10
-	}
-	w, err := zw.CreateHeader(h)
-	if err != nil || e.dir {
-		return err
-	}
-	r, err := e.open()
-	if err != nil {
-		return err
-	}
-	defer r.Close()
-	_, err = io.Copy(w, &countReader{r: r, p: p})
-	return err
-}
-
-func isASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
-			return false
-		}
-	}
-	return true
-}
-
-// dosTime is the time as zip stores it: the local time of this computer,
-// in two second steps, from 1980.
-func dosTime(t time.Time) (date, tm uint16) {
-	if t.IsZero() {
-		t = time.Now()
-	}
-	t = t.Local()
-	if t.Year() < 1980 {
-		t = time.Date(1980, 1, 1, 0, 0, 0, 0, time.Local)
-	}
-	date = uint16(t.Day() + int(t.Month())<<5 + (t.Year()-1980)<<9)
-	tm = uint16(t.Second()/2 + t.Minute()<<5 + t.Hour()<<11)
-	return
 }
 
 type progress struct {
