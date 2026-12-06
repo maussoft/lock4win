@@ -120,11 +120,6 @@ func (j Job) Output() string {
 type Options struct {
 	Password string
 
-	// Compatible encrypts with the old zip encryption (ZipCrypto) instead
-	// of AES-256. Explorer opens that with the password, without another
-	// program, but it is easy to break.
-	Compatible bool
-
 	// Progress is called now and then with how many bytes of the contents
 	// are done, of how many.
 	Progress func(done, total int64)
@@ -254,11 +249,9 @@ func writeEntry(zw *zip.Writer, e entry, mode Mode, o Options, p *progress) erro
 		h.ExternalAttrs = 0x10
 	}
 	if mode == Encrypt && !e.dir {
-		if o.Compatible {
-			h.SetEncryptionMethod(zip.StandardEncryption)
-		} else {
-			h.SetEncryptionMethod(zip.AES256Encryption)
-		}
+		// Always AES-256: the old zip encryption (ZipCrypto) is easy to
+		// break, so lock4win only reads it.
+		h.SetEncryptionMethod(zip.AES256Encryption)
 		h.SetPassword(o.Password)
 	}
 	w, err := zw.CreateHeader(h)

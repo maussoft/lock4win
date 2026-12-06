@@ -45,9 +45,9 @@ lock4win (which turns it into a zip without a password), 7-Zip or WinRAR.
 On macOS the Archive Utility cannot open it either;
 [The Unarchiver](https://theunarchiver.com/) can.
 
-Compatible uses the old zip encryption (ZipCrypto) instead. Explorer opens
-that with the password, without another program, but it is easy to break.
-Use it only when the other side cannot install anything.
+lock4win does not make zips with the old zip encryption (ZipCrypto), which
+Explorer opens with the password: it is easy to break. It does take the
+password off such a zip that another program made.
 
 Things to know:
 
@@ -65,7 +65,7 @@ Things to know:
 
 | Archive                      | With a password                        | Without one |
 | ---------------------------- | -------------------------------------- | ----------- |
-| zip                          | AES (128, 192, 256) and ZipCrypto      | yes         |
+| zip                          | AES (128, 192, 256), ZipCrypto         | yes         |
 | 7z                           | AES-256, also with the names encrypted | yes         |
 | 7z in parts (`.7z.001`)      | yes                                    | yes         |
 | rar 4 and 5, also in parts   | yes, but not tested yet                | yes         |

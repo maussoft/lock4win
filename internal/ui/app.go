@@ -61,7 +61,6 @@ type App struct {
 	pw2Label   *ui.Static
 	pw2        *ui.Edit
 	show       checkBox
-	compatible checkBox
 	message    *ui.Static
 	progress   *ui.ProgressBar
 	status     *ui.Static
@@ -127,8 +126,7 @@ func (a *App) build() {
 		CtrlStyle(co.ES_AUTOHSCROLL|co.ES_PASSWORD))
 	a.generate = ui.NewButton(w, ui.OptsButton().Text("&Generate").Position(ui.Dpi(404, 106)).Width(ui.DpiX(92)))
 	a.show = a.newCheckBox("&Show the password", 124, 170, 270)
-	a.compatible = a.newCheckBox("&Compatible: Explorer opens it without another app, but the encryption is weak", 24, 198, 472)
-	a.message = static(24, 230, 472, 36, 0)
+	a.message = static(24, 202, 472, 52, 0)
 
 	a.progress = ui.NewProgressBar(w, ui.OptsProgressBar().Position(ui.Dpi(24, 110)).Size(ui.Dpi(472, 20)))
 	a.status = static(24, 140, 472, 60, 0)
@@ -220,8 +218,6 @@ func (a *App) events(paths []string) {
 		case a.message.Hwnd():
 			if a.bad {
 				text = colors.bad
-			} else if a.compatible.box.IsChecked() {
-				back, text = colors.warnBack, colors.warnText
 			} else {
 				text = colors.dim
 			}
@@ -264,7 +260,6 @@ func (a *App) events(paths []string) {
 	})
 	a.generate.On().BnClicked(a.onGenerate)
 	a.show.box.On().BnClicked(func() { a.showPassword(a.show.box.IsChecked()) })
-	a.compatible.box.On().BnClicked(func() { a.setMessage(a.hint(), false) })
 	a.pw.On().EnChange(func() { a.clearBad() })
 	a.pw2.On().EnChange(func() { a.clearBad() })
 	a.main.On().BnClicked(a.onMain)
@@ -292,7 +287,6 @@ func (a *App) showPage(page int) {
 	vis(page == pagePassword, a.pwLabel, a.pw, a.message)
 	vis(encrypt, a.generate, a.pw2Label, a.pw2)
 	a.show.visible(page == pagePassword)
-	a.compatible.visible(encrypt)
 	vis(page == pageWork || page == pageDone, a.status)
 	vis(page == pageWork, a.progress)
 	vis(page == pagePassword || page == pageDone, a.main)
@@ -368,9 +362,6 @@ func (a *App) askPassword(bad string) {
 func (a *App) hint() string {
 	if a.page != pagePassword || a.jobs[a.job].Mode == lock.Decrypt {
 		return ""
-	}
-	if a.compatible.box.IsChecked() {
-		return "The old zip encryption is easy to break. Use it only when the other side cannot install an app, and send the password another way."
 	}
 	return "AES-256. Explorer cannot open it with the password: the other side needs lock4win or 7-Zip. Send the password another way than the zip."
 }
@@ -481,7 +472,7 @@ func (a *App) start() {
 // run does the current job with the password, on its own goroutine.
 func (a *App) run(pw string) {
 	j := a.jobs[a.job]
-	opts := lock.Options{Password: pw, Compatible: j.Mode == lock.Encrypt && a.compatible.box.IsChecked()}
+	opts := lock.Options{Password: pw}
 	verb := map[lock.Mode]string{lock.Encrypt: "Encrypting", lock.Decrypt: "Decrypting"}[j.Mode]
 	a.setTitle(verb, describe(j))
 	a.status.Hwnd().SetWindowText("")

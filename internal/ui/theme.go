@@ -22,32 +22,26 @@ import (
 
 // palette holds the colours of one mode (COLORREF, 0x00BBGGRR).
 type palette struct {
-	text     uint32
-	dim      uint32 // text that matters less
-	dialog   uint32 // the background of the window
-	field    uint32 // the lists and the log
-	accent   uint32 // links
-	warnBack uint32 // the note on the weak encryption
-	warnText uint32
-	bad      uint32 // a wrong password
+	text   uint32
+	dim    uint32 // text that matters less
+	dialog uint32 // the background of the window
+	field  uint32 // the lists and the log
+	accent uint32 // links
+	bad    uint32 // a wrong password
 }
 
 var (
 	lightPalette = palette{
-		accent:   0x00C06700, // #0067C0
-		warnBack: 0x00CEF4FF, // #FFF4CE
-		warnText: 0x00003B5C, // #5C3B00
-		bad:      0x001C2BC4, // #C42B1C
+		accent: 0x00C06700, // #0067C0
+		bad:    0x001C2BC4, // #C42B1C
 	}
 	darkPalette = palette{
-		text:     0x00FFFFFF,
-		dim:      0x00A0A0A0,
-		dialog:   0x00202020,
-		field:    0x002D2D2D,
-		accent:   0x00FFCD60, // #60CDFF
-		warnBack: 0x00193543, // #433519
-		warnText: 0x00A6E9FF, // #FFE9A6
-		bad:      0x00A499FF, // #FF99A4
+		text:   0x00FFFFFF,
+		dim:    0x00A0A0A0,
+		dialog: 0x00202020,
+		field:  0x002D2D2D,
+		accent: 0x00FFCD60, // #60CDFF
+		bad:    0x00A499FF, // #FF99A4
 	}
 	darkMode bool
 	colors   palette

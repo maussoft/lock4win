@@ -129,15 +129,15 @@ func TestFolderRoundTrip(t *testing.T) {
 }
 
 func TestWrongPassword(t *testing.T) {
-	for _, compatible := range []bool{false, true} {
+	{
 		dir := tree(t)
-		enc, err := run(t, []string{dir}, Options{Password: pw, Compatible: compatible})
+		enc, err := run(t, []string{dir}, Options{Password: pw})
 		if err != nil {
 			t.Fatal(err)
 		}
 		_, err = run(t, []string{enc}, Options{Password: "wrong"})
 		if !errors.Is(err, ErrWrongPassword) {
-			t.Errorf("compatible=%v: %v", compatible, err)
+			t.Errorf("got %v", err)
 		}
 		left, _ := filepath.Glob(filepath.Join(filepath.Dir(enc), "*"))
 		for _, p := range left {
@@ -498,5 +498,30 @@ func TestLockLeavesArchive(t *testing.T) {
 	}
 	if in, _ := Inspect(path); in.Encrypted {
 		t.Error("the original got a password")
+	}
+}
+
+// Every file in a zip that lock4win writes has AES-256: the WinZip AES
+// field (0x9901, AE-2) with strength 3. Never ZipCrypto. The reader
+// reports the method inside the AES field, so the 99 of the file is not
+// seen.
+func TestOnlyAES(t *testing.T) {
+	enc, err := run(t, []string{tree(t)}, Options{Password: pw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := zip.OpenReader(enc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for _, f := range r.File {
+		if strings.HasSuffix(f.Name, "/") {
+			continue
+		}
+		aes := bytes.Contains(f.Extra, []byte{0x01, 0x99, 0x07, 0x00, 0x02, 0x00, 'A', 'E', 0x03})
+		if !f.IsEncrypted() || !aes {
+			t.Errorf("%s: not AES-256", f.Name)
+		}
 	}
 }
