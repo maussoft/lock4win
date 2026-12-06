@@ -1,8 +1,5 @@
 # lock4win
 
-**Alpha.** lock4win has not been run on many computers yet. Keep the
-original until you have checked that the new zip opens.
-
 Puts a password on files and folders, and takes it off an archive. Drop
 something on it, type the password, and a new zip is next to the original:
 with a password when you dropped files or a folder, without one when you
