@@ -10,6 +10,8 @@ Explorer of Windows 11 opens zip, 7z, rar and tar archives, and makes zip,
 7z and tar archives, but not with a password. lock4win does only that part,
 and leaves the rest to Explorer.
 
+![lock4win encrypting a file](screenshot.png)
+
 ## Using it
 
 lock4win starts with a choice: Encrypt or Decrypt. Dropping something on
