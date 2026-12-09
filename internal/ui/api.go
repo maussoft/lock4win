@@ -229,7 +229,6 @@ const (
 
 	dtNoPrefix = 0x0800
 	idcArrow   = 32512
-	idcWait    = 32514
 )
 
 type sizeL struct{ cx, cy int32 }
@@ -266,10 +265,4 @@ func textWidth(hdc uintptr, s string) int32 {
 	var sz sizeL
 	procGetTextExtentPoint32W.Call(hdc, uintptr(unsafe.Pointer(&u[0])), uintptr(len(u)-1), uintptr(unsafe.Pointer(&sz)))
 	return sz.cx
-}
-
-// waitCursor shows the hourglass until the returned function is called.
-func waitCursor() func() {
-	old, _, _ := procSetCursor.Call(loadCursor(idcWait))
-	return func() { procSetCursor.Call(old) }
 }
