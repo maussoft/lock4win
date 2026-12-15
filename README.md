@@ -134,6 +134,10 @@ It runs on 64-bit Windows 10 and 11.
 lock4win keeps no settings and no passwords. The only network access is
 the update check you start yourself.
 
+lock4win keeps no log. When you record a problem in bugs4win, lock4win sends to
+it what you do and what it does, with pictures of its windows, until you stop the
+recording. What you type in password boxes is left out.
+
 ## Build (on Linux)
 
 Install the tools once:

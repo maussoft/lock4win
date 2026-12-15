@@ -11,11 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/maussoft/lock4win/internal/lock"
@@ -512,6 +514,7 @@ func (a *App) refuse(err error) {
 	if errors.Is(err, lock.ErrOneArchive) {
 		msg = "Decrypt one archive at a time. Files and folders to encrypt can go together."
 	}
+	slog.Error("Cannot open this", "text", msg)
 	ui.MsgError(a.wnd, appName, "Cannot open this", msg)
 }
 
@@ -703,7 +706,10 @@ func (a *App) start() {
 		return
 	}
 	if err == nil {
-		if err = a.work(j, o); err == nil {
+		begin := time.Now()
+		err = a.work(j, o)
+		slog.Info("job", "decrypt", a.page == pageDecrypt, "split", o.Split, "ms", time.Since(begin).Milliseconds(), "err", err)
+		if err == nil {
 			a.reset()
 			return
 		}

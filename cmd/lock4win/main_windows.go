@@ -9,7 +9,9 @@ import (
 	"runtime/debug"
 	"strings"
 
+	"github.com/maussoft/lock4win/internal/diag"
 	"github.com/maussoft/lock4win/internal/ui"
+	"github.com/maussoft/lock4win/internal/update"
 	"github.com/rodrigocfd/windigo/co"
 	wui "github.com/rodrigocfd/windigo/ui"
 	"github.com/rodrigocfd/windigo/win"
@@ -23,6 +25,7 @@ func main() {
 
 	defer func() {
 		if r := recover(); r != nil {
+			diag.Crash(r, debug.Stack())
 			wui.MsgError(nil, "lock4win", "lock4win crashed", fmt.Sprintf("%v\n\n%s", r, debug.Stack()))
 			os.Exit(2)
 		}
@@ -45,5 +48,8 @@ func main() {
 			paths = append(paths, a)
 		}
 	}
-	os.Exit(ui.Run(version, paths, demo))
+	if !demo {
+		diag.Start("lock4win", version, update.Verify)
+	}
+	diag.Exit(ui.Run(version, paths, demo))
 }
