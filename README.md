@@ -154,6 +154,9 @@ opens it with made up files and archives, for screenshots: the work is
 pretended, and nothing is read or written.
 `LOCK4WIN_THEME=dark ./run.sh` shows the dark colours.
 
+`./screenshot.sh` makes the picture in this readme, with `--demo`
+in Wine and the title bar of Windows 11 drawn around it.
+
 `go test ./...` tests the conversions on any platform, against the full
 7-Zip that is installed on the computer (`7zz` or `7z`, from the `7zip`
 package; not `7za`): that 7-Zip extracts what lock4win writes, whole and
